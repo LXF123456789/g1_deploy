@@ -1,0 +1,10 @@
+{
+  "sources": {
+    "/home/lxf/code/supermimic/logs/jump_pipeline/landing_stable_v1/checkpoint/config.json": "540f9917dff0cec0799d64f6f0d5b27b78c118fae6e997aa8ba7463869487312",
+    "/home/lxf/code/supermimic/data/jump_1m/motion.npz": "8db0751ddae5efcd79e4fcc28c0cf0ed55e6dcae82a6ab9af0d305b4f3a706aa"
+  },
+  "artifacts": {
+    "policy.onnx": "4fab3ae2a14a0318b100b2373b969ec11c837cdba565ead22c036009f5bee58c",
+    "reference.bin": "49470b219c6491fd1121ca58cb5b901a191330155bdc63b4acd6cc60dac5794a"
+  }
+}

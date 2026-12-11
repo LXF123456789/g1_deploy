@@ -11,11 +11,11 @@ config="$package_dir/apps/dwaq/config/g1_locomotion.json"
 usage() {
     cat <<'HELP'
 Usage:
-  ./g1 dwaq|parkour|hybrid check [options]   Offline ONNX inference, no DDS
-  ./g1 dwaq|parkour|hybrid sim [options]     Simulation controller (start MuJoCo separately)
-  ./g1 dwaq|parkour|hybrid real ROBOT_INTERFACE [options]
+  ./g1 dwaq|parkour|hybrid|claw|jump check [options]   Offline ONNX inference, no DDS
+  ./g1 dwaq|parkour|hybrid|claw|jump sim [options]     Simulation controller (start MuJoCo separately)
+  ./g1 dwaq|parkour|hybrid|claw|jump real ROBOT_INTERFACE [options]
                                     Hardware control, Unitree remote by default
-  ./g1 dwaq|parkour|hybrid help             Show usage
+  ./g1 dwaq|parkour|hybrid|claw|jump help             Show usage
 
 Options: --config JSON; sim also accepts --domain 1 --interface lo.
 Model paths, reset_seconds and hardware limits are configured in each program's JSON.
@@ -55,6 +55,9 @@ export LD_LIBRARY_PATH="$package_dir/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 if [[ "$mode" == monitor ]]; then
     if [[ -x "$package_dir/monitor" ]]; then exec "$package_dir/monitor" "$@"; fi
     exec bash "$package_dir/apps/monitor/monitor.sh" "$@"
+fi
+if [[ "$mode" == claw || "$mode" == jump ]]; then
+    exec bash "$package_dir/apps/motion.sh" "$mode" "$@"
 fi
 if [[ "$mode" == realsense || "$mode" == parkour || "$mode" == hybrid ]]; then
     if [[ -x "$package_dir/$mode" ]]; then exec "$package_dir/$mode" "$@"; fi

@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <optional>
 
 namespace g1_control {
 // Callers validate the positive reset duration when parsing their own options.
@@ -28,6 +29,67 @@ bool NearPose(const std::array<float, N>& measured, const std::array<float, N>& 
     for (std::size_t joint = 0; joint < N; ++joint)
         if (std::abs(measured[joint] - expected[joint]) > tolerance) return false;
     return true;
+}
+
+// Position, joint speed and body angular speed must all remain quiet continuously.
+class StartupStability {
+public:
+    bool Update(bool quiet, double now, double required_seconds) {
+        if (!quiet) since_.reset();
+        else if (!since_) since_ = now;
+        return since_ && now - *since_ >= required_seconds;
+    }
+    void Reset() { since_.reset(); }
+private:
+    std::optional<double> since_;
+};
+
+template<class State>
+bool QuietPose(const State& state, const std::array<float, 29>& expected,
+               float position_tolerance, float velocity_tolerance, float angular_tolerance) {
+    for (int i=0; i<29; ++i) {
+        const auto& motor=state.motor_state()[i];
+        if (!std::isfinite(motor.q()) || !std::isfinite(motor.dq()) ||
+            std::abs(motor.q()-expected[i]) > position_tolerance ||
+            std::abs(motor.dq()) > velocity_tolerance) return false;
+    }
+    double speed2=0;
+    for (float v:state.imu_state().gyroscope()) {
+        if (!std::isfinite(v)) return false;
+        speed2+=double(v)*v;
+    }
+    return speed2 <= double(angular_tolerance)*angular_tolerance;
+}
+
+inline double SmoothBlend(double progress) {
+    const double u=std::clamp(progress, 0.0, 1.0);
+    return u*u*u*(10+u*(-15+6*u)); // zero first/second derivatives at both ends
+}
+inline double SmoothBlendRate(double progress, double seconds) {
+    const double u=std::clamp(progress, 0.0, 1.0);
+    return 30*u*u*(1-u)*(1-u)/seconds;
+}
+
+// Control-rate position slew and velocity-feedforward slew, both per DDS motor.
+// Reduce reference/blend feedforward by the applied position fraction when clipped.
+// A policy residual update must not inject a fabricated +/-vmax velocity target.
+template<class Target>
+Target LimitTargetChange(const Target& desired, const Target& previous,
+                         const std::array<float,29>& max_velocity,
+                         const std::array<float,29>& max_acceleration, double dt) {
+    Target result=desired;
+    for (int i=0; i<29; ++i) {
+        const float step=static_cast<float>(max_velocity[i]*dt);
+        result.position[i]=std::clamp(desired.position[i], previous.position[i]-step, previous.position[i]+step);
+        float velocity=desired.velocity[i];
+        const float delta=desired.position[i]-previous.position[i];
+        if (std::abs(delta)>step)
+            velocity*=step/std::abs(delta);
+        velocity=std::clamp(velocity, -max_velocity[i], max_velocity[i]);
+        const float dv=static_cast<float>(max_acceleration[i]*dt);
+        result.velocity[i]=std::clamp(velocity, previous.velocity[i]-dv, previous.velocity[i]+dv);
+    }
+    return result;
 }
 
 template<class Input>

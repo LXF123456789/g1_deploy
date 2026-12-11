@@ -13,3 +13,6 @@ __pycache__/
 /.deploy-cache/
 /build-sdk/
 /logs/
+
+# Local deployment backups
+deployment-backups/

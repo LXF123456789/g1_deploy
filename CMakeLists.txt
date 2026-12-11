@@ -41,7 +41,13 @@ endif()
 get_filename_component(SDK_RUNTIME_DIR "${SDK_LIBRARY}" DIRECTORY)
 find_package(Boost REQUIRED)
 find_package(yaml-cpp REQUIRED)
-find_package(OpenCV REQUIRED COMPONENTS core imgproc photo)
+if(TARGET yaml-cpp::yaml-cpp AND NOT TARGET yaml-cpp)
+    add_library(yaml-cpp ALIAS yaml-cpp::yaml-cpp)
+endif()
+option(G1_BUILD_VISION "Build Parkour/Hybrid and native depth camera applications" ON)
+if(G1_BUILD_VISION)
+    find_package(OpenCV REQUIRED COMPONENTS core imgproc photo)
+endif()
 find_path(ORT_INCLUDE onnxruntime_cxx_api.h PATHS "${ONNXRUNTIME_ROOT}/include" NO_DEFAULT_PATH)
 find_library(ORT_LIBRARY NAMES onnxruntime libonnxruntime.so.1 PATHS "${ONNXRUNTIME_ROOT}/lib" NO_DEFAULT_PATH)
 if(NOT ORT_INCLUDE OR NOT ORT_LIBRARY)
@@ -50,6 +56,7 @@ endif()
 
 # Native camera support is detected automatically. Robot builds require it;
 # workstations without the SDK can still run simulation and offline policy checks.
+if(G1_BUILD_VISION)
 option(G1_REQUIRE_REALSENSE "Fail configuration when native RealSense SDK is missing" OFF)
 find_package(realsense2 CONFIG QUIET)
 if(G1_REQUIRE_REALSENSE AND NOT realsense2_FOUND)
@@ -76,6 +83,7 @@ target_link_libraries(g1_camera_check PRIVATE g1_depth_camera)
 set_target_properties(g1_camera_check PROPERTIES INSTALL_RPATH "$ORIGIN/../lib"
     INSTALL_RPATH_USE_LINK_PATH TRUE)
 install(TARGETS g1_camera_check RUNTIME DESTINATION bin)
+endif()
 
 add_executable(g1_dwaq
     "${REPOSITORY_ROOT}/apps/dwaq/src/main.cpp"
@@ -85,6 +93,7 @@ target_include_directories(g1_dwaq PRIVATE "${REPOSITORY_ROOT}/apps/dwaq/include
 target_link_libraries(g1_dwaq PRIVATE unitree_sdk2 Boost::boost yaml-cpp "${ORT_LIBRARY}" Threads::Threads)
 target_compile_definitions(g1_dwaq PRIVATE G1_WITH_POLICY
     G1_POLICY_DEFAULT_CONFIG="${REPOSITORY_ROOT}/apps/dwaq/config/g1_locomotion.json")
+if(G1_BUILD_VISION)
 add_executable(g1_parkour
     "${REPOSITORY_ROOT}/apps/parkour/src/main.cpp"
     "${REPOSITORY_ROOT}/apps/parkour/src/options.cpp"
@@ -102,17 +111,44 @@ target_link_libraries(g1_hybrid PRIVATE g1_depth_camera unitree_sdk2 Boost::boos
 target_compile_definitions(g1_hybrid PRIVATE
     G1_PARKOUR_DEFAULT_CONFIG="${REPOSITORY_ROOT}/apps/hybrid/config/g1_hybrid.json")
 set_target_properties(g1_parkour g1_hybrid PROPERTIES INSTALL_RPATH_USE_LINK_PATH TRUE)
-# Launcher passes package-local resources. Keep ORT local after installation.
-set_target_properties(g1_dwaq PROPERTIES INSTALL_RPATH "$ORIGIN/../lib;${SDK_RUNTIME_DIR}")
-set_target_properties(g1_parkour PROPERTIES INSTALL_RPATH "$ORIGIN/../lib;${SDK_RUNTIME_DIR}")
-set_target_properties(g1_hybrid PROPERTIES INSTALL_RPATH "$ORIGIN/../lib;${SDK_RUNTIME_DIR}")
-if(UNIX AND NOT APPLE)
-    target_link_options(g1_dwaq PRIVATE "-Wl,--disable-new-dtags")
-    target_link_options(g1_parkour PRIVATE "-Wl,--disable-new-dtags")
-    target_link_options(g1_hybrid PRIVATE "-Wl,--disable-new-dtags")
 endif()
 
-install(TARGETS g1_dwaq g1_parkour g1_hybrid RUNTIME DESTINATION bin)
+add_library(g1_motion_runtime STATIC common/src/g1_motion_controller.cpp common/src/g1_motion_options.cpp)
+target_include_directories(g1_motion_runtime PUBLIC "${COMMON_INCLUDE}" "${ORT_INCLUDE}")
+target_link_libraries(g1_motion_runtime PUBLIC unitree_sdk2 Boost::boost yaml-cpp "${ORT_LIBRARY}" Threads::Threads)
+foreach(motion IN ITEMS claw jump)
+    add_executable(g1_${motion} apps/${motion}/src/main.cpp apps/${motion}/src/options.cpp apps/${motion}/src/controller.cpp)
+    target_include_directories(g1_${motion} PRIVATE apps/${motion}/include)
+    target_link_libraries(g1_${motion} PRIVATE g1_motion_runtime)
+    target_compile_definitions(g1_${motion} PRIVATE G1_MOTION_DEFAULT_CONFIG="${REPOSITORY_ROOT}/apps/${motion}/config/g1_${motion}.json")
+    set_target_properties(g1_${motion} PROPERTIES INSTALL_RPATH "$ORIGIN/../lib;${SDK_RUNTIME_DIR}" INSTALL_RPATH_USE_LINK_PATH TRUE)
+    if(UNIX AND NOT APPLE)
+        target_link_options(g1_${motion} PRIVATE "-Wl,--disable-new-dtags")
+    endif()
+    install(DIRECTORY apps/${motion}/models apps/${motion}/config DESTINATION apps/${motion})
+    install(PROGRAMS apps/${motion}/${motion}.sh DESTINATION . RENAME ${motion})
+endforeach()
+install(PROGRAMS apps/motion.sh DESTINATION apps)
+install(FILES docs/MOTION.md DESTINATION docs)
+
+# Launcher passes package-local resources. Keep ORT local after installation.
+set_target_properties(g1_dwaq PROPERTIES INSTALL_RPATH "$ORIGIN/../lib;${SDK_RUNTIME_DIR}")
+if(G1_BUILD_VISION)
+set_target_properties(g1_parkour PROPERTIES INSTALL_RPATH "$ORIGIN/../lib;${SDK_RUNTIME_DIR}")
+set_target_properties(g1_hybrid PROPERTIES INSTALL_RPATH "$ORIGIN/../lib;${SDK_RUNTIME_DIR}")
+endif()
+if(UNIX AND NOT APPLE)
+    target_link_options(g1_dwaq PRIVATE "-Wl,--disable-new-dtags")
+    if(G1_BUILD_VISION)
+    target_link_options(g1_parkour PRIVATE "-Wl,--disable-new-dtags")
+    target_link_options(g1_hybrid PRIVATE "-Wl,--disable-new-dtags")
+    endif()
+endif()
+
+install(TARGETS g1_dwaq g1_claw g1_jump RUNTIME DESTINATION bin)
+if(G1_BUILD_VISION)
+    install(TARGETS g1_parkour g1_hybrid RUNTIME DESTINATION bin)
+endif()
 install(FILES apps/hybrid/config/g1_hybrid.json DESTINATION apps/hybrid/config)
 install(PROGRAMS apps/hybrid/hybrid.sh DESTINATION . RENAME hybrid)
 install(DIRECTORY "${REPOSITORY_ROOT}/apps/parkour/models" DESTINATION apps/parkour)

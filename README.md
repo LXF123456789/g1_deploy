@@ -7,6 +7,10 @@ G1 29DOF 的 C++ 策略控制、MuJoCo 仿真入口和网页监控。当前 `mai
 | `dwaq` | DreamWaQ 行走策略 |
 | `parkour` | 深度视觉越障策略 |
 | `hybrid` | DWaQ 站立/后退，持续前进时切换到 Parkour |
+| `claw` | 参考动作驱动的下趴、爬行与起身 |
+| `jump` | 参考动作驱动的跳跃 |
+
+Claw/Jump 的构建、专用 MuJoCo 仿真、模型来源和当前验证边界见 [爬行与跳跃部署](docs/MOTION.md)。两个应用可用 `./g1 claw check`、`./g1 jump check` 离线验证。
 
 以下命令默认在项目根目录执行。一次只运行一个控制器；仿真与控制器须同机、同用户，DDS 域号一致。
 
@@ -249,3 +253,32 @@ python3 -m unittest discover -s tests -p 'test_*.py' -v
 ```
 
 构建产物不跨架构通用。更多部署、硬件及实现细节见 [ROBOT_SETUP](docs/ROBOT_SETUP.md)、[HARDWARE](docs/HARDWARE.md)、[PARKOUR](docs/PARKOUR.md)、[WEB](docs/WEB.md)；模型来源见 [ORIGIN](ORIGIN.md)，历史记录见 [CHANGELOG](CHANGELOG.md)。
+
+## 爬行指令
+cd /home/lxf/code/g1_deploy
+G1_SIM_PYTHON=/home/lxf/miniconda3/envs/ddeploy/bin/python python3 apps/simulation/motion_sim.py --app claw --domain 1
+
+./g1 claw sim --domain 1
+
+
+## 跳跃指令
+cd /home/lxf/code/g1_deploy
+
+G1_SIM_PYTHON=/home/lxf/miniconda3/envs/ddeploy/bin/python \
+python3 apps/simulation/motion_sim.py --app jump --domain 1
+
+cd /home/lxf/code/g1_deploy
+
+./g1 jump sim --domain 1
+
+## 运行顺序
+
+爬行：`9 → p → 等待 Startup stability ready. → r`。默认 `startup.mode=compatible`，复位稳定后按原策略参考时钟和动作历史运行。启动甩臂和躯干动作仍需结合仿真表现评估，兼容模式本身不代表动作质量已经通过。具体说明见 [MOTION.md](docs/MOTION.md)。
+
+跳跃：`9 → p → 等待 Target interpolation complete → r`。
+
+爬行启动模式和稳定门槛位于 [g1_claw.json](apps/claw/config/g1_claw.json) 的 `startup`。`takeover_seconds`、`max_takeover_seconds`、航向变换及 `command_max_*` 参数用于冻结参考实验。
+
+
+## 实机制令
+./g1 jump real eth0
