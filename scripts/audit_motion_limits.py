@@ -20,7 +20,7 @@ from datetime import datetime
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def prepare_runtime():
+def prepare_runtime(script=__file__):
     interpreter = os.environ.get("G1_SIM_PYTHON") or sys.executable
     interpreter = shutil.which(interpreter)
     if interpreter is None:
@@ -37,7 +37,7 @@ def prepare_runtime():
             break
     if (ROOT/".python-deps").is_dir():
         env["PYTHONPATH"] = str(ROOT/".python-deps")+os.pathsep+env.get("PYTHONPATH", "")
-    os.execve(interpreter, [interpreter, "-u", str(Path(__file__).resolve()), *sys.argv[1:]], env)
+    os.execve(interpreter, [interpreter, "-u", str(Path(script).resolve()), *sys.argv[1:]], env)
 
 
 class LimitStatistics:

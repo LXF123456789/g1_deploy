@@ -3,6 +3,7 @@
 Uses the native ONNX/yaml dependencies from the configured deployment build.
 Run: python3 -m unittest discover -s tests -p test_claw_takeover.py
 """
+import json
 from pathlib import Path
 import shlex
 import subprocess
@@ -28,9 +29,20 @@ class ClawTakeoverTests(unittest.TestCase):
                             *include_flags, str(ROOT / "tests/claw_takeover_checks.cpp"),
                             yaml, onnx, f"-Wl,-rpath,{Path(onnx).parent}", "-o", str(binary)],
                            check=True, capture_output=True, text=True)
-            result = subprocess.run([str(binary), str(ROOT / "apps/claw/config/g1_claw.json")],
+            original = ROOT/"apps/claw/config/g1_claw.json"
+            cfg = json.loads(original.read_text())
+            profile = cfg.pop("entry_profile", None)
+            for key in ("policy_path", "reference_path", "simulation_model"):
+                cfg[key] = str((original.parent/cfg[key]).resolve())
+            legacy = Path(temporary)/"legacy.json"
+            legacy.write_text(json.dumps(cfg))
+            result = subprocess.run([str(binary), str(legacy)],
                                     check=True, capture_output=True, text=True)
             print(result.stdout.strip())
+            if profile:
+                result = subprocess.run([str(binary), str(original)],
+                                        check=True, capture_output=True, text=True)
+                print(result.stdout.strip())
 
 
 if __name__ == "__main__":

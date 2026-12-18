@@ -165,11 +165,47 @@ void policy_checks(const std::string& config) {
     for (int index:{0,3,6,1,4,7}) near(policy.Observation()[current+3+k++],aligned[index],2e-6,"reset did not rebuild heading alignment");
     for (int i=0;i<29;++i) near(policy.Observation()[current+67+i],0,1e-7,"reset did not clear action history");
 }
+void loaded_entry_checks(const std::string& config) {
+    const auto cfg=YAML::LoadFile(config);
+    const auto seed=g1_config::ReadArray<float,29>(cfg["entry_profile"]["action"]);
+    g1_claw_policy::Policy policy(config);
+    for (int i=0;i<29;++i) near(policy.Actions()[i],seed[i],0,"constructor did not seed the loaded action");
+    g1_motion::State state;
+    state.q=policy.DefaultDds();
+    state.quaternion=orientation(.7,.12,-.16);
+    state.omega={.04f,-.03f,.02f};
+    const auto first=policy.Step(state);
+    const auto first_observation=policy.Observation();
+    const auto first_action=policy.Actions();
+    constexpr int current=4*166;
+    for (int i=0;i<29;++i)
+        near(first_observation[current+67+i],seed[i],0,"first observation did not use the loaded seed");
+    policy.Step(state);
+    for (int i=0;i<29;++i)
+        near(policy.Observation()[current+67+i],first_action[i],0,"history did not use the mixed applied action");
+    for (int i=0;i<20;++i) policy.Step(state);
+    policy.Reset();
+    require(policy.Frame()==0,"loaded reset did not restore the reference clock");
+    for (int i=0;i<29;++i) near(policy.Actions()[i],seed[i],0,"loaded reset did not restore the action seed");
+    const auto repeated=policy.Step(state);
+    require(policy.Observation()==first_observation,"loaded reset did not restore the first observation/history");
+    require(policy.Actions()==first_action,"loaded reset did not restore the first action blend step");
+    require(repeated.position==first.position && repeated.velocity==first.velocity,
+            "loaded reset did not restore deterministic first targets");
+    bool rejected=false;
+    try {policy.StepControlled(state,{});} catch(const std::runtime_error&) {rejected=true;}
+    require(rejected,"loaded profile accepted the unsupported frozen-reference path");
+}
 }
 int main(int argc,char** argv) {
     try {
         if (argc!=2) throw std::runtime_error("Expected claw configuration path");
         control_checks();
+        if (YAML::LoadFile(argv[1])["entry_profile"]) {
+            loaded_entry_checks(argv[1]);
+            std::cout<<"Claw loaded entry: action seed, mixed-action feedback, reset replay and frozen-path rejection passed\n";
+            return 0;
+        }
         policy_checks(argv[1]);
         std::cout<<"Claw takeover: stable gate, slew, closed-loop frozen reference, applied-action feedback and yaw alignment passed\n";
         return 0;

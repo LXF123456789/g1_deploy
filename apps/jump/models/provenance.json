@@ -1,10 +1,13 @@
 {
   "sources": {
-    "/home/lxf/code/supermimic/logs/jump_pipeline/landing_stable_v1/checkpoint/config.json": "540f9917dff0cec0799d64f6f0d5b27b78c118fae6e997aa8ba7463869487312",
-    "/home/lxf/code/supermimic/data/jump_1m/motion.npz": "8db0751ddae5efcd79e4fcc28c0cf0ed55e6dcae82a6ab9af0d305b4f3a706aa"
+    "/home/lxf/code/supermimic/logs/jump_pipeline/v2_c2_s42/trial/checkpoint/best_candidate/config.json": "d747294dc07a7e00cb019bdf6b776859500d57ac259e12616b61baccdd92a3b9",
+    "/home/lxf/code/supermimic/logs/jump_pipeline/v2_c2_s42/trial/checkpoint/best_candidate/policy_motion.onnx": "102e532be5a6c658006529f515fbc2bcd4d2865e6ebd3d4de15b968921dcc2f1",
+    "/home/lxf/code/supermimic/logs/jump_pipeline/v2_c2_s42/data_trial_bJMnKe/motion.npz": "9d2b8bc686c15458128554165ee522a72cb456d1d3559432d5225fadbbe0f30f",
+    "/home/lxf/code/supermimic/logs/jump_pipeline/v2_c2_s42/data_trial_bJMnKe/robot/robot.xml": "13132e65991d05d7a61b016b75ef58de51374e20274ca8c516ea1696127b0a76",
+    "/home/lxf/code/supermimic/logs/jump_pipeline/v2_c2_s42/trial/checkpoint/best_candidate/snapshot_source.json": "b9ae95a429873e486a2c3185f3123f5349653ff7e08a8ef5ec2922e774244bda"
   },
   "artifacts": {
-    "policy.onnx": "4fab3ae2a14a0318b100b2373b969ec11c837cdba565ead22c036009f5bee58c",
-    "reference.bin": "49470b219c6491fd1121ca58cb5b901a191330155bdc63b4acd6cc60dac5794a"
+    "policy.onnx": "102e532be5a6c658006529f515fbc2bcd4d2865e6ebd3d4de15b968921dcc2f1",
+    "reference.bin": "bf5876fae31cd1f0b707751477a054b469de99e56c1358304b5c964da6251f47"
   }
 }

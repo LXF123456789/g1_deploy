@@ -109,7 +109,7 @@ class DdsLifecycleTests(unittest.TestCase):
             output = Path(temporary)/"result.json"
             try:
                 sim = Process([sys.executable, str(ROOT/"apps/simulation/motion_sim.py"),
-                    "--app", "jump", "--headless", "--domain", "95", "--duration", "9", "--output", str(output)])
+                    "--app", "jump", "--headless", "--domain", "95", "--duration", "17", "--output", str(output)])
                 processes.append(sim)
                 sim.wait_for("MuJoCo DDS")
                 controller = Process([str(ROOT/"g1"), "jump", "sim", "--domain", "95"])
@@ -118,9 +118,12 @@ class DdsLifecycleTests(unittest.TestCase):
                 controller.keys("9")
                 time.sleep(.7) # Operator waits before P: no physics release.
                 self.assertFalse(any("Base support OFF" in line for line in sim.lines))
-                controller.keys("p")
+                controller.keys("prj")
+                controller.wait_for("Policy requires completed reset.")
+                controller.wait_for("J ignored.")
                 controller.wait_for("Target interpolation complete.")
-                time.sleep(1) # Operator waits after reset: base must still be supported.
+                time.sleep(.5)  # A previously rejected R must not auto-start the policy.
+                self.assertFalse(any("motion policy ON" in line for line in controller.lines))
                 self.assertFalse(any("Base support OFF" in line for line in sim.lines))
                 controller.process.kill() # Exercise disconnect without the graceful stop packet.
                 controller.process.wait(timeout=3)
@@ -131,14 +134,37 @@ class DdsLifecycleTests(unittest.TestCase):
                 replacement.wait_for("Ready. DRY RUN")
                 replacement.keys("9p")
                 replacement.wait_for("Target interpolation complete.")
-                replacement.keys("r")
+                replacement.keys("Rj")
+                start = replacement.wait_for("motion policy ON")
+                replacement.wait_for("J ignored.")
                 sim.wait_for("Base support OFF")
+                sim.wait_for("Free policy hold.")
+                ready = replacement.wait_for("Jump hold ready.")
+                self.assertGreater(ready-start, 1.)
+                time.sleep(1.)  # Never replay a J received before the gate.
+                self.assertFalse(any("Jump running" in line for line in replacement.lines))
+                replacement.keys("rJJ")
+                replacement.wait_for("J accepted.")
+                replacement.wait_for("Jump running from frame 12.")
+                sim.wait_for("Base support OFF: policy running.")
+                time.sleep(4.8)
+                replacement.keys("rj")  # terminal hold must not launch a second jump
+                replacement.wait_for("J ignored.")
                 self.assertEqual(sim.process.wait(timeout=10), 0, "\n".join(sim.lines))
+                self.assertEqual(sum("J accepted." in line for line in replacement.lines), 1)
+                self.assertEqual(sum("motion policy ON" in line for line in replacement.lines), 1)
                 replacement.keys(" ")
                 self.assertEqual(replacement.process.wait(timeout=3), 0)
                 summary = json.loads(output.read_text())
                 self.assertTrue(summary["policy_started"])
                 self.assertEqual(summary["command_timeouts"], 1)
+                self.assertFalse(summary["jump_hold_initial"])
+                self.assertTrue(summary["jump_hold"]["started"])
+                self.assertEqual(summary["jump_hold"]["frame"], 11)
+                self.assertGreaterEqual(summary["jump_hold"]["continuous_stable_s"], 1.9)
+                self.assertGreater(summary["running_steps"], 4580)
+                self.assertGreater(summary["final_root_position"][2], .72)
+                self.assertEqual(summary["position_execution"]["any_joint_safe_state_over_samples"], 0)
                 self.assertLess(summary["preparing_root_height_range"][1]-summary["preparing_root_height_range"][0], .005)
                 self.assertGreater(summary["first_policy_root_position"][2], .78)
                 print("Manual DDS lifecycle:", json.dumps(summary))

@@ -11,7 +11,11 @@ fi
 usage() {
     echo "Usage: ./g1 $application check|sim|help [options]"
     echo "       ./g1 $application read-only ROBOT_INTERFACE"
-    echo 'Start/9: enable simulation output; X/P: reset; A/R: run reference from beginning; B/Space: exit.'
+    if [[ "$application" == jump ]]; then
+        echo 'C2 simulation: Start/9 -> X/P reset -> wait -> A/R policy hold -> wait for Jump hold ready -> keyboard J to jump once. B/Space exits.'
+    else
+        echo 'Start/9: enable simulation output; X/P: reset; A/R: run reference from beginning; B/Space: exit.'
+    fi
     echo 'check supports --check-steps N, --state-input FILE and --trace JSONL.'
 }
 (($#)) || { usage; exit 0; }

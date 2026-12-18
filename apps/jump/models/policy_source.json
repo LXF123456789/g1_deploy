@@ -1,0 +1,19 @@
+{
+  "checkpoint_directory": "/home/lxf/code/supermimic/logs/jump_pipeline/v2_c2_s42/trial/checkpoint/best_candidate",
+  "policy_path": "/home/lxf/code/supermimic/logs/jump_pipeline/v2_c2_s42/trial/checkpoint/best_candidate/policy_motion.onnx",
+  "onnx_sha256": "102e532be5a6c658006529f515fbc2bcd4d2865e6ebd3d4de15b968921dcc2f1",
+  "config_sha256": "d747294dc07a7e00cb019bdf6b776859500d57ac259e12616b61baccdd92a3b9",
+  "task": "SuperMimic-Jump-G1",
+  "step": 0,
+  "motion_file": "/home/lxf/code/supermimic/logs/jump_pipeline/v2_c2_s42/data_trial_bJMnKe/motion.npz",
+  "motion_sha256": "9d2b8bc686c15458128554165ee522a72cb456d1d3559432d5225fadbbe0f30f",
+  "execution_contract_sha256": "dc698994f5db7693c571e490fc034d6aac479e4c591364146b85ea42401db0ef",
+  "diagnostic_training": true,
+  "training_mode": "candidate_simulation_trial",
+  "training_reference_eligible": false,
+  "hardware_ready": false,
+  "snapshot_source": {
+    "owner": "jump_checkpoint_eval_snapshot_v1",
+    "checkpoint": "/home/lxf/code/supermimic/logs/jump_pipeline/v2_c2_s42/trial/checkpoint/checkpoints/step_000000"
+  }
+}

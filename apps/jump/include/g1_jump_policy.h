@@ -54,11 +54,44 @@ public:
         } else if(cfg_["execution_contract_sha256"]){
             throw std::runtime_error("Missing jump execution contract body");
         }
+        if (const auto hold=cfg_["jump_policy_hold"]) {
+            hold_frame_=hold["frame"].as<std::size_t>();
+            if (!contracted_ || !hold_frame_ || hold_frame_>=reference_.Size()-1)
+                throw std::runtime_error("Invalid jump policy hold frame or missing contract");
+            // No dynamic clip segment may run before J.
+            for (std::size_t f=0; f<=hold_frame_; ++f) {
+                const auto& row=reference_.At(f);
+                for (int i=0; i<29; ++i)
+                    if (std::abs(row[i]-reset_[i])>1e-5 || std::abs(row[29+i])>1e-5)
+                        throw std::runtime_error("Jump hold must be in the quiet reset prefix");
+                for (int i=58; i<71; ++i)
+                    if (std::abs(row[i]-reference_.At(0)[i])>1e-5)
+                        throw std::runtime_error("Moving root in jump hold prefix");
+            }
+        }
         ValidateNetwork(93*length_+640,true);
         Reset();
     }
-    void Reset() override {g1_motion::Policy::Reset(); frame_=1;}
+    void Reset() override {g1_motion::Policy::Reset(); frame_=1; held_=false;}
     g1_motion::Target Step(const g1_motion::State& state) override {
+        // Offline check/replay follows the original clock without an operator.
+        return Infer(state, true);
+    }
+    g1_motion::Target StepControlled(const g1_motion::State& state, const g1_motion::EntryControl& entry) override {
+        return Infer(state, entry.advance_reference);
+    }
+    const char* Interface() const override {return contracted_?
+        "jump: safe_box_then_rate_canonical_v1; bounded targets do not certify state or torque feasibility":
+        "jump: legacy diagnostic motion graph; no contracted target safety";}
+    bool HasPositionExecutionContract() const override {return contracted_;}
+private:
+    g1_motion::Target Infer(const g1_motion::State& state, bool advance) {
+        if (!advance && (!hold_frame_ || frame_>hold_frame_))
+            throw std::runtime_error("Jump hold outside commissioned prefix");
+        // J resumes at the successor of the last held frame. Never reinitialize
+        // the measured history, previous action or command guard on this edge.
+        if (advance && held_) ++frame_;
+        held_=!advance && frame_==hold_frame_;
         const auto rotation=g1_motion::Rotation(state.quaternion);
         std::vector<float> sample{-rotation[6],-rotation[7],-rotation[8]};
         sample.insert(sample.end(),state.omega.begin(),state.omega.end());
@@ -72,7 +105,8 @@ public:
             for (const auto& row:history_) observation_.insert(observation_.end(),row.begin()+offset,row.begin()+offset+width);
             offset+=width;
         }
-        // Ten future frames with stride five: q/dq first, then relative rot6d.
+        // C2 identifies its phase using this whole window. Hold its origin,
+        // never replace the ten distinct goal slots with ten identical rows.
         for (int k=0;k<10;++k) {
             const auto& ref=reference_.At(frame_+k*5);
             observation_.insert(observation_.end(),ref.begin(),ref.begin()+58);
@@ -89,16 +123,15 @@ public:
         last_action_=contracted_?contract_.Process(proposed,last_action_):proposed;
         g1_motion::Target target;
         for (int i=0;i<29;++i) target.position[ids_[i]]=default_[i]+scale_[i]*last_action_[i];
-        frame_=std::min(frame_+1,reference_.Size()-1);
+        target.reference_frame=frame_;
+        target.reference_advancing=advance;
+        if (!held_) frame_=std::min(frame_+1,reference_.Size()-1);
         return ValidateTarget(target);
     }
-    const char* Interface() const override {return contracted_?
-        "jump: safe_box_then_rate_canonical_v1; bounded targets do not certify state or torque feasibility":
-        "jump: legacy diagnostic motion graph; no contracted target safety";}
-    bool HasPositionExecutionContract() const override {return contracted_;}
-private:
     g1_position_contract::Transform<29> contract_{};
     bool contracted_=false;
+    std::size_t hold_frame_=0;
+    bool held_=false;
     g1_motion::Joints scale_{};
     int length_=4;
 };

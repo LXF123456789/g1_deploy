@@ -1,9 +1,9 @@
 {
   "schema_version": 1,
-  "checkpoint": "/home/lxf/code/rl_sim_env/logs/mimic/Unitree_g1_29dof_crawl_stand_v9/2026-12-10_23-20-00_g1_stand_v9/model_9999.pt",
-  "checkpoint_sha256": "4daf78e9e310ee4cb76939f2f482c6d2abd0ad358afc2ea1f08c9c1f4d35a9a2",
-  "onnx_sha256": "91312ce620e035b48231055a49390d8512e84f026b24e3965a68d8bcb57aa60f",
-  "task": "Mimic-Unitree-MoE-Crawl-Getup-Stand-V9",
+  "checkpoint": "/home/lxf/code/rl_sim_env/logs/mimic/Unitree_g1_29dof_crawl_stand_v12/2026-12-16_18-49-57_g1_v12_balance_a/model_99.pt",
+  "checkpoint_sha256": "eddeb5e29b7720fbaca1606624782e59ceb88faddba759007b6b89819b193425",
+  "onnx_sha256": "b5a189b208285c47aba76c611d1751ac2ad8a85bb66b8e6a998943ae80bfbe23",
+  "task": "Mimic-Unitree-MoE-Crawl-Getup-Stand-V12",
   "input_name": "actor_obs",
   "input_dim": 830,
   "output_name": "actions",
@@ -40,7 +40,7 @@
     "left_wrist_yaw_joint",
     "right_wrist_yaw_joint"
   ],
-  "params_dir": "/home/lxf/code/rl_sim_env/logs/mimic/Unitree_g1_29dof_crawl_stand_v9/2026-12-10_23-20-00_g1_stand_v9/params",
+  "params_dir": "/home/lxf/code/rl_sim_env/logs/mimic/Unitree_g1_29dof_crawl_stand_v12/2026-12-16_18-49-57_g1_v12_balance_a/params",
   "output_semantics": "Deterministic policy mean, before residual mapping, joint limits and PD.",
   "validation": {
     "passed": true,
@@ -50,6 +50,6 @@
       4,
       4
     ],
-    "max_abs_error": 4.4405460357666016e-06
+    "max_abs_error": 2.9206275939941406e-06
   }
 }

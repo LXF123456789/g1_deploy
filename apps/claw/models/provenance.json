@@ -1,14 +1,19 @@
 {
   "sources": {
-    "/home/lxf/code/rl_sim_env/logs/mimic/Unitree_g1_29dof_crawl_support_v8/2026-12-05_16-05-12_g1_support_v8/model_9999.pt": "551b64590d5742ebe6de2f9f29835574641b51a47579483bdb38f2e3adba54f9",
-    "/home/lxf/code/rl_sim_env/logs/mimic/Unitree_g1_29dof_crawl_support_v8/2026-12-05_16-05-12_g1_support_v8/params/env.yaml": "e38679fef836fa85e941d5d8e945a98ffb353b85d7965cda6c36c4f4401cbb71",
-    "/home/lxf/code/rl_sim_env/logs/mimic/Unitree_g1_29dof_crawl_support_v8/2026-12-05_16-05-12_g1_support_v8/params/agent.yaml": "c1472dabec5481401f342fb8efaeed98f600bce68c836009022ea6353cf4d964",
+    "/home/lxf/code/rl_sim_env/logs/mimic/Unitree_g1_29dof_crawl_stand_v12/2026-12-16_18-49-57_g1_v12_balance_a/model_99.pt": "eddeb5e29b7720fbaca1606624782e59ceb88faddba759007b6b89819b193425",
+    "/home/lxf/code/rl_sim_env/logs/mimic/Unitree_g1_29dof_crawl_stand_v12/2026-12-16_18-49-57_g1_v12_balance_a/params/env.yaml": "f7b93a8d4668eff91cd0d383e82efe16e6c93d50c852793efc4e1c0c852dc100",
+    "/home/lxf/code/rl_sim_env/logs/mimic/Unitree_g1_29dof_crawl_stand_v12/2026-12-16_18-49-57_g1_v12_balance_a/params/agent.yaml": "2d8f5e92b48a087b126308824beb092af784f5d24df421929f95e6aa5548b151",
+    "/home/lxf/code/rl_sim_env/logs/mimic/Unitree_g1_29dof_crawl_stand_v12/2026-12-16_18-49-57_g1_v12_balance_a/exported/policy.json": "0f97b48caefdb506cdd6a532b072a9a063352aba493892c24406b429a3924ab4",
+    "/home/lxf/code/rl_sim_env/scripts/mimic/Sim2Sim_mujoco_Unitree_G1_crawl.py": "1cb5231f3224b5c5e8605cb34a4d62a8f092ecc7a61e9f18366ed6d7f253b6f2",
+    "/home/lxf/code/rl_sim_env/source/rl_sim_env/rl_sim_env/tasks/manager_based/mimic/config/Unitree_moe_crawl/entry_profile.py": "0f95f15d03386d07c2818b8cf4076dbfd8d184b018b494fa7dfb70c35fe054b7",
+    "/home/lxf/code/rl_sim_env/source/rl_sim_env/rl_sim_env/tasks/manager_based/mimic/config/Unitree_moe_crawl/stand_v11_env.py": "982b78111190dccd8953112cee1f13ebb6dc3cff1b08a735dfa4fc1601466d9f",
+    "/home/lxf/code/rl_sim_env/scripts/mimic/g1_entry.py": "a0bba454e28b25748b6158145bc461566dd834041e79b3f21808f9834dfb7599",
     "/home/lxf/code/rl_sim_env/source/rl_sim_env/data/datasets/retargeted_Unitree_G1_29dof/selected/support_v8/training/idle_crawl_start_G1_support_v8.npz": "8085ac00119429cac90ec91853b8a86b2bdc0fd494542add8de1888cf6c8e14a",
     "/home/lxf/code/rl_sim_env/source/rl_sim_env/data/datasets/retargeted_Unitree_G1_29dof/selected/support_v8/training/crawl_ff_segment_G1_raw.npz": "1b3a65464c7a92e0187616c808908da50206dda75f81846b2ef8d504318b2c02",
     "/home/lxf/code/rl_sim_env/source/rl_sim_env/data/datasets/retargeted_Unitree_G1_29dof/selected/support_v8/training/idle_crawl_stop_G1_stance_refine.npz": "e29db3f5497b5296eeeaddad8913fabf68e683f2eee1a7770a620adcebd42d99"
   },
   "artifacts": {
-    "policy.onnx": "fee8653d30064615c415ccbc112d6f89a37f0ee25e52b4245c93cb9bbe8ab9f0",
-    "reference.bin": "8b0332e9083311d92659455b996a71440d4be704124f62fe47099129632ccd7b"
+    "policy.onnx": "b5a189b208285c47aba76c611d1751ac2ad8a85bb66b8e6a998943ae80bfbe23",
+    "reference.bin": "95e5ee05ba3ac6ccbe5bfcbf5513515e3714a0284f8e12e3cd789ae899f802ef"
   }
 }

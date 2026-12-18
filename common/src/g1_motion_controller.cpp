@@ -44,7 +44,7 @@ namespace {
 constexpr std::size_t kJointCount = 29;
 struct StartupConfig {
     bool enabled=false, align_heading=true;
-    bool frozen_reference=false; // Opt-in experiment; v8 defaults to its trained execution path.
+    bool frozen_reference=false; // Opt-in experiment; default uses the trained execution path.
     double takeover_seconds=1, stable_seconds=.5, max_takeover_seconds=6;
     float position_error=.1f, joint_velocity=.2f, angular_velocity=.2f;
     g1_motion::Joints max_velocity{}, max_acceleration{}; // DDS order
@@ -55,6 +55,10 @@ struct ResetConfig {
     std::array<float, kJointCount> kp{};
     std::array<float, kJointCount> kd{};
     uint32_t simulation_tag = 0;
+    bool loaded_entry = false;
+    std::size_t jump_hold_frame = 0;
+    g1_motion::Joints reset_lower{}, reset_upper{}, reset_rate{};
+    g1_motion::Joints loaded_pose{};
     StartupConfig startup;
 };
 
@@ -70,6 +74,20 @@ ResetConfig LoadConfig(const std::string& path) {
     config.kd = g1_config::ReadArray<float, kJointCount>(root["damping"]);
     g1_joints::ValidatePermutation(ids);
     config.default_pos = g1_joints::ToMotorOrder(positions, ids);
+    if (root["jump_sim_stance"])
+        throw std::runtime_error("Obsolete jump_sim_stance configuration. Reimport the C2 bundle for P/R/J.");
+    if (const auto hold=root["jump_policy_hold"]) {
+        if (config.simulation_tag != g1_motion_session::kJump || !root["execution_contract"])
+            throw std::runtime_error("Jump policy hold requires a contracted jump configuration");
+        config.jump_hold_frame=hold["frame"].as<std::size_t>();
+        const auto contract=YAML::Load(root["execution_contract_canonical_json"].as<std::string>());
+        auto motor=[&](const char* key) {
+            return g1_joints::ToMotorOrder(g1_config::ReadArray<float,29>(contract[key]),ids);
+        };
+        config.reset_lower=motor("q_target_lower");
+        config.reset_upper=motor("q_target_upper");
+        config.reset_rate=motor("max_target_rate");
+    }
     const auto entry=root["startup"];
     if (entry && entry["enabled"].as<bool>(true)) {
         if (config.simulation_tag!=g1_motion_session::kClaw)
@@ -103,6 +121,12 @@ ResetConfig LoadConfig(const std::string& path) {
                 s.max_takeover_seconds<=s.takeover_seconds+s.stable_seconds)
                 throw std::runtime_error("Invalid frozen_reference takeover duration");
         }
+    }
+    if (root["entry_profile"]) {
+        if (config.simulation_tag!=g1_motion_session::kClaw || !config.startup.enabled || config.startup.frozen_reference)
+            throw std::runtime_error("V11 entry_profile requires claw startup enabled in compatible mode");
+        config.loaded_entry=true;
+        config.loaded_pose=g1_joints::ToMotorOrder(g1_config::ReadArray<float,29>(root["entry_profile"]["pose"]),ids);
     }
     for (std::size_t i = 0; i < kJointCount; ++i) {
         const float q = positions[i];
@@ -198,20 +222,30 @@ private:
         start = Clock::now();
         if(policy_) policy_worker=std::make_unique<PolicyWorker>(
             [&](const PolicyObservation& input,const auto&) {
-                return config_.startup.frozen_reference ? policy_->StepControlled(input.state,input.entry) : policy_->Step(input.state);
+                return (config_.startup.frozen_reference || config_.jump_hold_frame)
+                    ? policy_->StepControlled(input.state,input.entry) : policy_->Step(input.state);
             },
             [&] {policy_->Reset();},false,
             std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(policy_->dt)));
-        log.Line() << "Dry sequence: P -> wait -> R, no 9. Output sequence: 9 -> P -> wait -> R.\n"
-                  << "Reference motion runs once and then keeps the final reference; sticks do not change the motion.\n";
+        if (config_.jump_hold_frame)
+            log.Line() << "Jump: 9 -> P -> wait for reset -> R (policy hold at frame "
+                       << config_.jump_hold_frame << ") -> wait for Jump hold ready -> J (jump once). "
+                       << "Keyboard J only. Dry preview omits 9.\n";
+        else
+            log.Line() << "Dry sequence: P -> wait -> R, no 9. Output sequence: 9 -> P -> wait -> R.\n";
+        log.Line() << "Reference motion runs once and then keeps the final reference; sticks do not change the motion.\n";
         if (config_.startup.frozen_reference)
             log.Line() << "Claw startup: wait for Startup stability ready., then R; reference frame 0 stays frozen during "
                        << config_.startup.takeover_seconds << " s takeover.\n";
         else if (config_.startup.enabled)
-            log.Line() << "Claw startup mode=compatible: wait for Startup stability ready., then R; original v8 reference clock and action feedback are preserved.\n";
-        if (!hardware_) log.Line() << (config_.startup.frozen_reference ?
+            log.Line() << "Claw startup mode=compatible: wait for Startup stability ready., then R; trained reference clock and action feedback are preserved.\n";
+        if (!hardware_ && config_.jump_hold_frame)
+            log.Line() << "Jump simulation: reset fixture only before R. Free double support required before J.\n";
+        else if (!hardware_ && !config_.loaded_entry) log.Line() << (config_.startup.frozen_reference ?
             "Simulation supports the base through reset/hold/takeover; Running acknowledgement releases it.\n" :
             "Simulation supports the base during reset/hold; first policy result releases it.\n");
+        if (config_.loaded_entry)
+            log.Line() << "V11 loaded entry: P prepares the pose; R requests support release, free two-foot verification, then automatic policy start.\n";
     }
 
     bool ReadState() {
@@ -255,7 +289,21 @@ private:
     void HandleInput(char key) {
         if (key == '9' && !output_enabled) TakeOver();
         if (key == 'p' || key == 'P') BeginReset();
-        if ((key == 'r' || key == 'R') && !policy_active) TryStartPolicy();
+        if (key == 'r' || key == 'R') {
+            if (!policy_active) TryStartPolicy();
+            else if (config_.jump_hold_frame)
+                log.Line() << (allow_reference_ ? "R ignored. Automatic return and repeat jumps are disabled.\n"
+                                               : "R ignored. Already tracking the jump prefix.\n");
+        }
+        if (config_.jump_hold_frame && (key == 'j' || key == 'J')) {
+            if (allow_reference_ || !policy_active || !startup_ready_ || !g1_control::InputReady(control_input)) {
+                log.Line() << "J ignored. Requires a ready policy hold and centered controls. No queued jump.\n";
+                return;
+            }
+            allow_reference_=true;
+            startup_ready_=false;
+            log.Line() << "J accepted. Waiting for the next policy result.\n";
+        }
     }
 
     void TakeOver() {
@@ -286,7 +334,9 @@ private:
             have_policy_target = false;
             startup_stability_.Reset();
             startup_ready_=false;
+            allow_reference_=false;
             taking_over_=false;
+            loaded_start_requested_=false;
             if (policy_worker) policy_worker->Pause();
             output_enabled = true;
             log.Line() << "Command output ENABLED. Dry preview cleared. Press P to reset from measured pose.\n";
@@ -295,9 +345,14 @@ private:
 
     void BeginReset() {
         ++simulation_session;
+        if (!hardware_ && output_enabled && config_.simulation_tag==g1_motion_session::kJump &&
+            (bool(config_.jump_hold_frame) != (state.reserve()[0] == g1_motion_session::kJumpHoldReady)))
+            throw std::runtime_error("Jump P/R/J needs a matching motion_sim.py and config");
+        allow_reference_=false;
         policy_active = false;
         have_policy_target = false;
         taking_over_=false;
+        loaded_start_requested_=false;
         startup_ready_=false;
         startup_stability_.Reset();
         release_stability_.Reset();
@@ -316,7 +371,8 @@ private:
     }
 
     void TryStartPolicy() {
-        const bool pose_ready = g1_control::NearPose(g1_control::JointPositions(state), policy_->DefaultDds());
+        const bool pose_ready = g1_control::NearPose(g1_control::JointPositions(state),
+            config_.loaded_entry ? config_.loaded_pose : policy_->DefaultDds());
         if (!active || !holding || (output_enabled && !pose_ready)) {
             log.Line() << "Policy requires completed reset. Dry run: P -> wait -> R. Real output also requires measured pose near training pose.\n";
         } else if(config_.startup.enabled && output_enabled && !startup_ready_) {
@@ -326,9 +382,13 @@ private:
                        << " rad/s continuously for " << config_.startup.stable_seconds << " s. Wait then press R again.\n";
         } else if(!g1_control::InputReady(control_input)) {
             log.Line()<<(unitree_remote_ ? "Center sticks before A/policy entry.\n" : (control_input->HoldRequired() ? "Center sticks and release RB before policy entry.\n" : "Center sticks before policy entry.\n"));
+        } else if(config_.loaded_entry && output_enabled && !LoadedReady()) {
+            if (!loaded_start_requested_) {
+                loaded_start_requested_=true;
+                log.Line() << "V11 handover requested: fading reset support, then checking free double support; policy starts automatically when ready.\n";
+            }
         } else {
-            policy_target.position=policy_->DefaultDds();
-            policy_target.velocity.fill(0);
+            policy_target={};
             have_policy_target = false;
             taking_over_=config_.startup.frozen_reference;
             entry_anchor_=applied_target_.position;
@@ -340,26 +400,56 @@ private:
             policy_active = true;
             if(control_input) control_input->BeginPolicy();
             log.Line() << (output_enabled ? "OUTPUT" : "DRY RUN") << " motion policy ON; "
-                       << (taking_over_ ? "TakingOver: closed-loop inference with reference frame 0 frozen. " : "reference starts from the beginning. ")
+                       << (config_.jump_hold_frame ? "tracking quiet prefix. Wait for Jump hold ready before J. " :
+                           taking_over_ ? "TakingOver: closed-loop inference with reference frame 0 frozen. " : "reference starts from the beginning. ")
                        << "P: reset, Space / Ctrl+C: exit.\n";
         }
     }
 
     void UpdateStartupStability() {
-        if (!config_.startup.enabled || policy_active) return;
+        if (config_.jump_hold_frame) {
+            if (!policy_active || allow_reference_) return;
+            const auto& r = state.reserve();
+            const bool verified = !hardware_ && r[0] == g1_motion_session::kJumpHoldReady && r[1] == 1 &&
+                r[2] == static_cast<uint32_t>(simulation_session) && r[3] == static_cast<uint32_t>(simulation_session >> 32);
+            const bool ready = have_policy_target && policy_target.reference_frame == config_.jump_hold_frame &&
+                (!output_enabled || verified);
+            if (ready && !startup_ready_) log.Line() << (output_enabled ?
+                "Jump hold ready. Press J to jump once.\n" : "Dry hold reached. J previews the jump with output OFF.\n");
+            if (!ready && startup_ready_) log.Line() << "Jump stability lost. J inhibited.\n";
+            startup_ready_ = ready;
+            return;
+        }
+        if (!config_.startup.enabled || policy_active || loaded_start_requested_) return;
         const auto& s=config_.startup;
-        const bool quiet=active && holding && g1_control::QuietPose(state,config_.default_pos,
-            s.position_error,s.joint_velocity,s.angular_velocity);
+        const bool quiet=active && holding && (config_.loaded_entry ?
+            g1_control::QuietPose(state,config_.loaded_pose,.04f,.30f,.15f) :
+            g1_control::QuietPose(state,config_.default_pos,s.position_error,s.joint_velocity,s.angular_velocity));
         const bool ready=startup_stability_.Update(quiet,
             std::chrono::duration<double>(Clock::now().time_since_epoch()).count(),s.stable_seconds);
-        if (ready && !startup_ready_) log.Line() << (config_.startup.frozen_reference ?
+        if (ready && !startup_ready_) log.Line() << (config_.loaded_entry ?
+            "Startup stability ready. Press R to request free double-support handover.\n" : config_.startup.frozen_reference ?
             "Startup stability ready. Press R to begin smooth takeover.\n" :
             "Startup stability ready. Press R to run the original reference motion.\n");
         if (!ready && startup_ready_) log.Line() << "Startup stability lost; waiting for quiet pose again.\n";
         startup_ready_=ready;
     }
 
+    bool LoadedReady() const {
+        const auto& reserve=state.reserve();
+        return reserve[0]==g1_motion_session::kLoadedReady && reserve[1]==1 &&
+            reserve[2]==static_cast<uint32_t>(simulation_session) && reserve[3]==static_cast<uint32_t>(simulation_session>>32);
+    }
+
+    bool LoadedReleased() const {
+        const auto& reserve=state.reserve();
+        return reserve[0]==g1_motion_session::kLoadedReady && (reserve[1]==1 || reserve[1]==2) &&
+            reserve[2]==static_cast<uint32_t>(simulation_session) && reserve[3]==static_cast<uint32_t>(simulation_session>>32);
+    }
+
     void UpdatePolicy(char key) {
+        if (config_.loaded_entry && loaded_start_requested_ && !policy_active && LoadedReady())
+            TryStartPolicy();
         if (policy_active) {
             PolicyObservation input;
             for (std::size_t i = 0; i < kJointCount; ++i) {
@@ -368,11 +458,11 @@ private:
             }
             std::copy_n(state.imu_state().quaternion().begin(), 4, input.state.quaternion.begin());
             std::copy_n(state.imu_state().gyroscope().begin(), 3, input.state.omega.begin());
+            input.entry.advance_reference=allow_reference_;
             if (config_.startup.frozen_reference) {
                 input.entry.applied=applied_target_;
                 input.entry.have_applied=have_applied_target_;
                 input.entry.anchor=entry_anchor_;
-                input.entry.advance_reference=allow_reference_;
                 input.entry.align_heading=config_.startup.align_heading;
                 input.entry.blend_seconds=config_.startup.takeover_seconds;
                 input.entry.blend_progress=first_policy_at_ ?
@@ -380,6 +470,8 @@ private:
             }
             policy_worker->Submit(input,{});
             if(auto latest=policy_worker->Latest()) {
+                if (config_.jump_hold_frame && latest->target.reference_advancing && !policy_target.reference_advancing)
+                    log.Line() << "Jump running from frame " << latest->target.reference_frame << ". Final frame will be held.\n";
                 policy_target=latest->target;
                 have_policy_target=true;
                 if (!first_policy_at_) first_policy_at_=Clock::now();
@@ -415,6 +507,18 @@ private:
                     target.velocity[i]=6*u*(1-u)/reset_seconds*(config_.default_pos[i]-start_angles[i]);
         }
         const auto now=Clock::now();
+        if (config_.jump_hold_frame && !policy_active) {
+            // P has only the normal reset trajectory and its contracted limits.
+            const double dt=std::clamp(std::chrono::duration<double>(now-last_publish_).count(),
+                0.,std::chrono::duration<double>(g1_control::kControlPeriod).count());
+            for (int i=0; i<29; ++i) {
+                const float previous=applied_target_.position[i], step=config_.reset_rate[i]*dt;
+                if (previous<config_.reset_lower[i] || previous>config_.reset_upper[i])
+                    throw std::runtime_error("Jump reset begins outside contracted target range");
+                target.position[i]=std::clamp(target.position[i],std::max(config_.reset_lower[i],previous-step),
+                                              std::min(config_.reset_upper[i],previous+step));
+            }
+        }
         if (config_.startup.frozen_reference && have_applied_target_) {
             // Cap dt at one control period: scheduler overruns must not permit a large command step.
             const double dt=std::clamp(std::chrono::duration<double>(now-last_publish_).count(),1e-6,
@@ -429,8 +533,19 @@ private:
             if (!Snapshot(state)) throw std::runtime_error("Hardware state invalid before command publication: " + state_receiver_.Error());
             hardware_->PrepareCommand(command);
         }
-        MarkSimulationCommand(policy_active && have_policy_target ?
-            (taking_over_ ? g1_motion_session::TakingOver : g1_motion_session::Running) : g1_motion_session::Preparing);
+        auto phase = g1_motion_session::Preparing;
+        if (config_.jump_hold_frame) {
+            // Do not release the fixture or advance on the keyboard edge.
+            // Each transition needs the matching result from the inference thread.
+            if (!policy_active || !have_policy_target) phase=g1_motion_session::JumpReset;
+            else if (policy_target.reference_advancing) phase=g1_motion_session::Running;
+            else phase=policy_target.reference_frame==config_.jump_hold_frame ?
+                g1_motion_session::JumpHold : g1_motion_session::JumpEntry;
+        } else if (policy_active && have_policy_target)
+            phase = taking_over_ ? g1_motion_session::TakingOver : g1_motion_session::Running;
+        else if (config_.loaded_entry && loaded_start_requested_)
+            phase = LoadedReleased() ? g1_motion_session::LoadedHold : g1_motion_session::Releasing;
+        MarkSimulationCommand(phase);
         command.crc() = g1_hardware::Crc(command);
         if (output_enabled) telemetry_.PublishTarget(command);
         else telemetry_.PublishPreview(command);
@@ -461,9 +576,10 @@ private:
             if (first_policy_at_ && std::chrono::duration<double>(now-*first_policy_at_).count()>=s.max_takeover_seconds)
                 throw std::runtime_error("Claw takeover rejected: measured pose/speed did not settle; reference remains paused.");
         }
-        if (u == 1.0 && !holding) {
+        if (u == 1.0 && !holding && (!config_.jump_hold_frame || target.position==config_.default_pos)) {
             log.Line() << "Target interpolation complete."
-                      << (output_enabled ? " Holding default pose.\n" : " Output disabled; target only.\n");
+                      << (config_.jump_hold_frame ? " Press R to enter the jump policy hold.\n" :
+                          output_enabled ? " Holding default pose.\n" : " Output disabled; target only.\n");
             holding = true;
         }
     }
@@ -563,6 +679,7 @@ private:
     g1_control::StartupStability startup_stability_;
     g1_control::StartupStability release_stability_;
     bool startup_ready_=false, taking_over_=false, allow_reference_=false, have_applied_target_=false;
+    bool loaded_start_requested_=false;
     std::optional<Clock::time_point> first_policy_at_;
     Clock::time_point last_publish_{};
     Clock::time_point start{}, next_warning{};
@@ -652,7 +769,14 @@ int RunControlSession(const Options& options, const PolicyFactory& factory) {
     }
     std::unique_ptr<g1_hardware::Limits> hardware_limits;
     if (options.hardware && !read_only) {
+        if (config.loaded_entry)
+            throw std::runtime_error("V11 loaded entry is commissioned for sim/check only; hardware load sensing and reset require separate commissioning");
         const auto settings=YAML::LoadFile(options.config);
+        if ((settings["hardware_ready"] && !settings["hardware_ready"].as<bool>()) ||
+            (settings["diagnostic_training"] && settings["diagnostic_training"].as<bool>()))
+            throw std::runtime_error("This policy is a simulation candidate; source metadata does not allow hardware control");
+        if (config.jump_hold_frame)
+            throw std::runtime_error("Jump P/R/J uses a simulation reset fixture and simulated load sensing. Hardware control is disabled.");
         const bool contracted_jump=settings["policy_type"].as<std::string>()=="jump";
         if(contracted_jump && (!policy || !policy->HasPositionExecutionContract()))
             throw std::runtime_error("Legacy jump is diagnostic only: real control requires a verified position execution contract");

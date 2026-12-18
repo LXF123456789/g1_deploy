@@ -44,7 +44,11 @@ class MotionPolicyTests(unittest.TestCase):
         network = ort.InferenceSession(str(ROOT / f"apps/{app}/models/policy.onnx"), options,
                                        providers=["CPUExecutionProvider"])
         history = deque(maxlen=5 if app == "claw" else cfg["history_length"])
-        action = np.zeros(29, dtype=np.float32)
+        profile = cfg.get("entry_profile") if app == "claw" else None
+        contract = cfg.get("execution_contract") if app == "jump" else None
+        hold_action = np.array(profile["action"], dtype=np.float32) if profile else None
+        action = hold_action.copy() if profile else np.zeros(29, dtype=np.float32)
+        hold_steps = 0
         maxima = dict(observation=0., actions=0., position=0., velocity=0.)
         with tempfile.TemporaryDirectory() as temporary:
             temporary = Path(temporary)
@@ -80,15 +84,36 @@ class MotionPolicyTests(unittest.TestCase):
                         goal = np.r_[future[:, :58].flatten(), relative[:, :, :2].flatten()]
                         obs = np.r_[sensors, goal]
                         feeds = {"obs": obs[None].astype(np.float32), "time_step": np.array([[frame]], dtype=np.float32)}
-                    action = network.run(["actions"], feeds)[0][0]
+                    proposed = network.run(["actions"], feeds)[0][0]
                     position, velocity = np.zeros(29), np.zeros(29)
                     if app == "claw":
-                        action = np.clip(action, -10, 10)
+                        action = np.clip(proposed, -10, 10)
+                        if profile and ref[-1] == 0:
+                            hold_steps += 1
+                            progress = min(1., hold_steps*cfg["step_dt"]/profile["blend_s"])
+                            if progress < 1:
+                                blend = progress**3*(10+progress*(6*progress-15))
+                                action = hold_action + blend*(action-hold_action)
                         bounds = np.array(cfg["residual_bounds"])
                         position[ids] = np.clip(ref[:29] + bounds*np.tanh(action*cfg["action_scale"]/bounds),
                                                 cfg["joint_lower"], cfg["joint_upper"])
                         velocity[ids] = ref[29:58]
                     else:
+                        if contract:
+                            # Reproduce the physical command constraints independently
+                            # of the production Python/C++ helpers. The graph may
+                            # already return a canonical action; processing it on
+                            # this SAME previous target must remain idempotent.
+                            offset = np.asarray(contract["position_offset"], dtype=np.float64)
+                            scale = np.asarray(contract["action_scale"], dtype=np.float64)
+                            previous_target = offset+scale*action
+                            desired = np.clip(offset+scale*proposed,
+                                              contract["q_target_lower"], contract["q_target_upper"])
+                            maximum = np.asarray(contract["max_target_rate"])*contract["control_dt_s"]
+                            target = np.clip(desired, previous_target-maximum, previous_target+maximum)
+                            action = ((target-offset)/scale).astype(np.float32)
+                        else:
+                            action = proposed
                         position[ids] = default + np.array(cfg["action_scale"])*action
                     actual = json.loads(next(stream))
                     for key, expected in dict(observation=obs, actions=action, position=position, velocity=velocity).items():
@@ -101,6 +126,35 @@ class MotionPolicyTests(unittest.TestCase):
 
     def test_claw_complete_reference_and_hold(self):
         self.compare("claw")
+
+    def test_claw_rejects_corrupt_entry_profile(self):
+        original = ROOT/"apps/claw/config/g1_claw.json"
+        cfg = json.loads(original.read_text())
+        if "entry_profile" not in cfg:
+            self.skipTest("Current claw bundle does not use a loaded entry profile")
+        for key in ("policy_path", "reference_path", "simulation_model"):
+            cfg[key] = str((original.parent/cfg[key]).resolve())
+        corruptions = {
+            "schema": lambda c: c["entry_profile"].update(schema=2),
+            "joint order": lambda c: c["entry_profile"]["joint_names"].reverse(),
+            "control clock": lambda c: c["entry_profile"].update(control_dt=.01),
+            "zero blend": lambda c: c["entry_profile"].update(blend_s=0),
+            "nonfinite action": lambda c: c["entry_profile"]["action"].__setitem__(0, float("nan")),
+            "wrong reference": lambda c: c["entry_profile"]["reference"].__setitem__(0, .5),
+            "wrong target": lambda c: c["entry_profile"]["target"].__setitem__(0, .5),
+            "insufficient load": lambda c: c["entry_profile"]["handoff"]["load_n"].__setitem__(0, 0),
+            "frozen reference mode": lambda c: c["startup"].update(mode="frozen_reference"),
+        }
+        with tempfile.TemporaryDirectory(prefix="claw-entry-invalid-") as directory:
+            config = Path(directory)/"claw.json"
+            for name, corrupt in corruptions.items():
+                with self.subTest(name=name):
+                    invalid = json.loads(json.dumps(cfg))
+                    corrupt(invalid)
+                    config.write_text(json.dumps(invalid))
+                    result = subprocess.run([str(ROOT/"g1"), "claw", "check", "--config", str(config)],
+                                            capture_output=True, text=True)
+                    self.assertNotEqual(result.returncode, 0, result.stdout+result.stderr)
 
     def test_jump_complete_reference_and_hold(self):
         self.compare("jump")

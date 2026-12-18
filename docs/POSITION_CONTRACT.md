@@ -1,5 +1,7 @@
 # Jump位置控制合同
 
+当前部署模型为 C2 第 0 步校准版 `v2_c2_s42/trial/checkpoint/best_candidate/policy_motion.onnx`。合同 SHA-256 为 `dc698994f5db7693c571e490fc034d6aac479e4c591364146b85ea42401db0ef`。源码和安装目录同步使用该图及配套参考。模型保留 `candidate_simulation_trial`、`hardware_ready=false` 和诊断训练标记，real 控制入口拒绝该模型。[C2 仿真复位](MOTION.md#jump-c2-部署框架-sim2sim) 使用带基座约束的普通位置复位。R 的第一份策略指令解除约束，C2 持续跟踪第 11 帧，双脚承重稳定后由键盘 J 请求后续轨迹。执行合同贯穿 P、R、J。
+
 ## 位置控制合同（新版跳跃）
 
 新版跳跃检查点须在`robot_profile.execution_contract`保存

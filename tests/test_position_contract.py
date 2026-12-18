@@ -118,7 +118,7 @@ class ContractTests(unittest.TestCase):
         sim=importlib.util.module_from_spec(spec);spec.loader.exec_module(sim)
         _,cfg,model=fixture();cfg['policy_type']='jump'
         physics=sim.MotionPhysics.__new__(sim.MotionPhysics)
-        physics.cfg=cfg;physics.lock=threading.Lock();physics.packet=None
+        physics.cfg=cfg;physics.lock=threading.Lock();physics.packet=None;physics.jump_hold=None
         physics.contract_failure=None;physics.command_monitor=module.CommandMonitor(cfg,model)
         msg=SimpleNamespace(reserve=[sim.SESSION_TAGS['jump'],sim.RUNNING,1,2],
             motor_cmd=[SimpleNamespace(mode=1,q=2.,dq=0.,kp=40.,kd=2.,tau=0.) for _ in range(29)])
@@ -133,7 +133,9 @@ class ImporterTests(unittest.TestCase):
         spec=importlib.util.spec_from_file_location('motion_importer_contract_test',ROOT/'scripts/import_motion_policies.py')
         self.importer=importlib.util.module_from_spec(spec);spec.loader.exec_module(self.importer)
         self.temp=tempfile.TemporaryDirectory();self.pipeline=Path(self.temp.name)
-        (self.pipeline/'checkpoint').mkdir();self.data=self.pipeline/'data';self.data.mkdir()
+        (self.pipeline/'checkpoint').mkdir()
+        (self.pipeline/'checkpoint/policy_motion.onnx').write_bytes(b'fixture motion graph')
+        self.data=self.pipeline/'data';self.data.mkdir()
         (self.data/'robot').mkdir()
         c,_,_=fixture();names=self.importer.DDS_NAMES;c['joint_names']=names;c['sha256']=module.contract_hash(c)
         self.contract=c
@@ -168,6 +170,28 @@ class ImporterTests(unittest.TestCase):
         self.assertEqual(cfg['execution_contract_sha256'],self.contract['sha256'])
         self.assertFalse(cfg['legacy_diagnostic'])
 
+    def test_direct_candidate_checkpoint_directory_preserves_its_contract(self):
+        checkpoint=self.pipeline/'checkpoint/best_candidate'
+        checkpoint.mkdir()
+        (checkpoint/'policy_motion.onnx').write_bytes(b'candidate motion graph')
+        self.metadata['robot_profile']['initial_joint_pos']=[.1]*29
+        flags=dict(diagnostic_training=True,training_mode='candidate_simulation_trial',
+                   training_reference_eligible=False,hardware_ready=False)
+        self.metadata.update(flags)
+        (checkpoint/'config.json').write_text(json.dumps(self.metadata))
+        with mock.patch.object(self.importer,'write_bundle') as write:
+            self.importer.import_jump(checkpoint)
+        args=write.call_args.args
+        self.assertEqual(args[1],checkpoint/'policy_motion.onnx')
+        self.assertEqual(args[3]['execution_contract_sha256'],self.contract['sha256'])
+        self.assertIn(checkpoint/'config.json',args[4])
+        source=write.call_args.kwargs['source_metadata']
+        self.assertEqual(source['policy_path'],str((checkpoint/'policy_motion.onnx').resolve()))
+        self.assertEqual(source['onnx_sha256'],self.importer.digest(checkpoint/'policy_motion.onnx'))
+        for key,value in flags.items():
+            self.assertEqual(args[3][key],value)
+            self.assertEqual(source[key],value)
+
     def test_unimplemented_initial_pose_command_transition_is_rejected(self):
         with mock.patch.object(self.importer,"write_bundle") as write:
             with self.assertRaisesRegex(ValueError,"preparation transition"):
@@ -179,6 +203,12 @@ class ImporterTests(unittest.TestCase):
             self.importer.main()
         claw.assert_not_called();self.assertEqual(jump.call_count,2)
         self.assertTrue(jump.call_args_list[0].kwargs["dry_run"])
+
+    def test_claw_only_import_does_not_read_or_touch_jump_bundle(self):
+        with mock.patch("sys.argv",["import_motion_policies.py","--only-claw","--crawl-run","/tmp/claw-v10"]), mock.patch.object(self.importer,"import_claw") as claw, mock.patch.object(self.importer,"import_jump") as jump:
+            self.importer.main()
+        claw.assert_called_once_with(ROOT.parent/"rl_sim_env",Path("/tmp/claw-v10"))
+        jump.assert_not_called()
 
     def test_incompatible_checkpoint_contract_rejected_before_output(self):
         self.metadata['execution_contract_sha256']='bad';self.save()

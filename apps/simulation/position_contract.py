@@ -74,6 +74,7 @@ class CommandMonitor:
         self.last_target = self.last_time = self.last_session = None
         self.samples = self.requested_over_samples = self.state_over_samples = 0
         self.peak_requested_fraction = self.peak_state_violation = 0.
+        self.first_state_fault = None
         self.invalid_commands = 0
         n=len(self.ids)
         self.requested_run=np.zeros(n,dtype=np.int64)
@@ -124,7 +125,14 @@ class CommandMonitor:
         self.peak_requested_fraction=max(self.peak_requested_fraction,float(fraction))
         self.peak_state_violation=max(self.peak_state_violation,violation)
         if violation>1e-6:
-            raise RuntimeError('Measured joint outside contract safe state range; simulation stopped')
+            excess=np.maximum(np.asarray(c['q_state_lower'])-measured,
+                              measured-np.asarray(c['q_state_upper']))
+            index=int(np.argmax(excess))
+            self.first_state_fault=dict(joint=c['joint_names'][index],
+                position_rad=float(measured[index]),safe_lower_rad=c['q_state_lower'][index],
+                safe_upper_rad=c['q_state_upper'][index],excess_rad=float(excess[index]))
+            raise RuntimeError('Measured joint outside contract safe state range: '
+                f"{c['joint_names'][index]}, q={measured[index]:.8f}, excess={excess[index]:.8f} rad; simulation stopped")
 
     def report(self):
         return dict(active=self.contract is not None,
@@ -134,6 +142,7 @@ class CommandMonitor:
             any_joint_safe_state_over_samples=self.state_over_samples,
             peak_pre_step_demand_fraction=self.peak_requested_fraction,
             peak_safe_state_violation_rad=self.peak_state_violation,
+            first_safe_state_violation=self.first_state_fault,
             longest_contiguous_pre_step_demand_over_s=(0. if self.contract is None else
                 float(self.requested_longest.max()*self.contract['physics_dt_s'])),
             transient_demand_budget_s=None,
