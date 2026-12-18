@@ -268,7 +268,7 @@ G1_SIM_PYTHON=/home/lxf/miniconda3/envs/ddeploy/bin/python python3 apps/simulati
 
 ## 跳跃指令
 
-源码与安装包的 jump 均使用 C2 第 0 步校准版 `v2_c2_s42/trial/checkpoint/best_candidate/policy_motion.onnx`，配套 230 帧参考。来源见 [policy_source.json](apps/jump/models/policy_source.json)。当前仅用于仿真，`hardware_ready=false`。
+源码与安装包的 jump 均使用 C2 第 0 步校准版 `v2_c2_s42/trial/checkpoint/best_candidate/policy_motion.onnx`，配套 230 帧参考。来源见 [policy_source.json](apps/jump/models/policy_source.json)。该候选仅用于仿真。
 
 **终端一** 在源码目录启动 MuJoCo。P 阶段用 MuJoCo 基座约束辅助复位。收到 R 的首个策略目标即解除约束，等待 J 和跳跃期间均无基座支撑。正常运行请省略 `--jump-hold-initial`。
 
@@ -285,16 +285,16 @@ cd /home/lxf/code/g1_deploy
 ./g1 jump sim --domain 1
 ```
 
-自动测试可只在终端一的命令末尾加 `--auto`。脚本会启动源码控制器，自动输入 9、P、R，在站稳后输入一次 J。加 `--jump-wait 30` 可在就绪后再等 30 秒。自动测试无需另开控制器。
+自动测试可在终端一的命令末尾加 `--auto`。脚本会启动源码控制器，自动输入 9、P、R，进入第 11 帧保持 1.5 秒后输入一次 J。`--jump-wait 30` 将自动按键等待设为 30 秒，`--jump-wait 0` 在进入保持后立即输入 J。这是测试脚本的按键时间，手动控制器没有稳定等待条件。自动测试无需另开控制器。
 
 ## 运行顺序
 
 爬行：`9 → p → 等待 Startup stability ready. → r`。默认 `startup.mode=compatible`，复位稳定后按原策略参考时钟和动作历史运行。启动甩臂和躯干动作仍需结合仿真表现评估，兼容模式本身不代表动作质量已经通过。具体说明见 [MOTION.md](docs/MOTION.md)。
 
-跳跃在终端二按 **`9 → P → 等待复位完成 → R → 等待站稳 → J`**，大小写均可。
+跳跃在控制器终端按 **`9 → P → 等待复位完成 → R → 进入策略保持 → J`**，大小写均可。
 
-1. `9` 使能仿真输出，`P` 做 3 秒关节复位。看到 `Target interpolation complete.` 后按 `R`。
-2. C2 在自由基座下运行到静止段第 11 帧，持续闭环推理。看到 `Jump hold ready. Press J to jump once.` 后可以继续等待。
+1. `9` 使能输出，实机同时接管运动服务，`P` 做 3 秒关节复位。看到 `Target interpolation complete.` 后按 `R`。
+2. C2 运行到静止段第 11 帧，持续闭环推理，显示 `Jump hold active. Press J to jump once.`。此时按 J 直接推进，或继续保持。J 不检查稳定时间、关节速度、IMU 姿态、基座线速度、足底载荷或 MuJoCo 就绪信号。
 3. 在控制器终端按键盘 `J` 从第 12 帧继续，跳一次后闭环保持末帧。提前按 J 会被忽略，重复按 R 或 J 不会重播。空格退出。要从相同初姿重测，重启两端。
 
 详见 [C2 仿真说明](docs/MOTION.md#jump-c2-部署框架-sim2sim)。
@@ -302,9 +302,13 @@ cd /home/lxf/code/g1_deploy
 爬行启动模式和稳定门槛位于 [g1_claw.json](apps/claw/config/g1_claw.json) 的 `startup`。`takeover_seconds`、`max_takeover_seconds`、航向变换及 `command_max_*` 参数用于冻结参考实验。
 
 
-## 跳跃实机限制
+## 跳跃实机运行
 
-C2 是仿真候选。已去掉独立的复位重力补偿和双踝反馈。实机没有仿真复位约束，纯位置复位曾在无支撑仿真中倒地。双脚载荷来自 MuJoCo 接触力，实机尚未标定承重检测。限幅前 PD 请求仍有超限，`hardware_ready=false`，控制器保留实机禁止接管保护。
+用 `./g1 jump read-only enp3s0 --observe-j` 可持续查看关节和 IMU 哪项未满足第 11 帧的稳定条件。把 `enp3s0` 换成实际网卡名，按 Ctrl+C 退出。此模式只读状态，不接管、不发电机指令，无法确认基座线速度或足底承重。
+
+Jump 已取消来源资格和 P/R/J 仿真专用入口拦截，实机采用相同的人工按键流程。源码入口为 `./g1 jump real enp3s0`，安装版为 `./install/g1 jump real enp3s0`，网卡名按实际替换。程序启动时输出关闭，按 9 才接管。框架的关节限幅、状态检查、通信超时、倾角、温度及急停继续生效。来源标记保持记录用途，不阻止 Jump 启动。
+
+机载 ARM64 电脑使用更新后的源码执行 `bash scripts/setup_robot.sh` 重新编译并安装。仿真在 P 阶段仍有基座约束，实机没有该约束。此次代码更新不代表已完成实机验证，限幅前 PD 请求超限也未因此消失。
 
 ## 更新到仓库
 cd /home/lxf/code/g1_deploy

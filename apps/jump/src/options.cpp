@@ -6,6 +6,7 @@ Options ParseOptions(int argc, char** argv) {
 }
 void PrintUsage(const std::string& program) {
     g1_motion_app::PrintUsage(program);
-    std::cout << "C2 jump simulation: R/A holds the starting reference. After Jump hold ready, keyboard J triggers one jump.\n";
+    std::cout << "Read-only: add --observe-j to compare live joints and IMU with the hold pose. No commands.\n";
+    std::cout << "C2 jump: R/A enters policy hold. Keyboard J triggers one jump; no stability wait or simulator acknowledgement.\n";
 }
 }

@@ -33,7 +33,7 @@ class StartupTests(unittest.TestCase):
                 cfg["reset_joint_pos"] = np.frombuffer(binary[16:], dtype="<f4")[:29].tolist()
         return motion_sim.MotionPhysics(cfg, **options)
 
-    def test_jump_only_reset_uses_weld_and_rejects_early_running_and_external_forces(self):
+    def test_jump_manual_start_uses_hold_phase_without_stability_gate(self):
         physics = self.physics(legacy=False)
         self.assertFalse(physics.jump_hold_initial)
         physics.receive(packet(physics, motion_sim.JUMP_RESET), now=0.)
@@ -45,17 +45,23 @@ class StartupTests(unittest.TestCase):
         physics.receive(packet(physics, motion_sim.JUMP_ENTRY), now=.001)
         self.assertTrue(physics.advance(now=.001))
         self.assertFalse(physics.data.eq_active[physics.support])
+        physics.receive(packet(physics, motion_sim.RUNNING), now=.002)
+        with self.assertRaisesRegex(RuntimeError, "before policy hold"):
+            physics.advance(now=.002)
         physics.receive(packet(physics, motion_sim.JUMP_HOLD), now=.002)
         self.assertTrue(physics.advance(now=.002))
         self.assertFalse(physics.data.eq_active[physics.support])
         self.assertEqual(physics.running_steps, 0)
-        physics.receive(packet(physics, motion_sim.RUNNING), now=.003)
-        with self.assertRaisesRegex(RuntimeError, "before stable free policy hold"):
-            physics.advance(now=.003)
-        physics.receive(packet(physics, motion_sim.JUMP_HOLD), now=.004)
         physics.data.qfrc_applied[2] = 1.
         with self.assertRaisesRegex(RuntimeError, "External support"):
-            physics.advance(now=.004)
+            physics.advance(now=.003)
+        physics.data.qfrc_applied[:] = 0.
+        self.assertFalse(physics.jump_hold.ready)
+        self.assertFalse(physics.jump_hold.report()["stability_required_for_J"])
+        physics.receive(packet(physics, motion_sim.RUNNING), now=.003)
+        self.assertTrue(physics.advance(now=.003))
+        self.assertTrue(physics.jump_hold.started)
+        self.assertEqual(physics.running_steps, 1)
 
     def test_jump_rejects_skipped_prefix_and_old_stance_commands(self):
         physics = self.physics(legacy=False)
@@ -69,24 +75,35 @@ class StartupTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "requires a free policy entry"):
             physics.advance(now=.002)
 
-    def test_jump_stability_requires_uninterrupted_two_foot_loading_and_matching_session(self):
+    def test_jump_foot_load_is_telemetry_only_and_speed_loss_revokes_readiness(self):
         physics = self.physics(legacy=False)
         gate = physics.jump_hold
         dt = physics.model.opt.timestep
         physics.session = (7, 8)
         physics.status = "jump_hold"
-        physics.foot_loads = lambda: np.full(2, gate.weight/2)
+        physics.foot_loads = lambda: np.zeros(2)
+        physics.data.qvel[0] = .04
+        physics.data.qvel[4] = .23
+        physics.data.qvel[physics.dadr[5]] = .23
         steps = round(gate.params["stable_seconds"]/dt)
         for _ in range(steps-1):
             gate.observe(physics, motion_sim.JUMP_HOLD)
         self.assertFalse(gate.ready)
         gate.observe(physics, motion_sim.JUMP_HOLD)
         self.assertEqual(physics.loaded_state_reserve(), [motion_sim.JUMP_READY_TAG, 1, 7, 8])
+        self.assertFalse(gate.report()["foot_load_required"])
+        self.assertEqual(gate.measurement["foot_loads_n"], [0., 0.])
         physics.foot_loads = lambda: np.array([gate.weight, 0.])
+        gate.observe(physics, motion_sim.JUMP_HOLD)
+        self.assertTrue(gate.ready)
+        self.assertEqual(gate.measurement["foot_loads_n"], [gate.weight, 0.])
+        # Two components individually below 0.05 m/s, but their norm exceeds it.
+        physics.data.qvel[1] = .04
         gate.observe(physics, motion_sim.JUMP_HOLD)
         self.assertFalse(gate.ready)
         self.assertEqual(gate.quiet, 0.)
-        physics.foot_loads = lambda: np.full(2, gate.weight/2)
+        self.assertEqual(physics.loaded_state_reserve(), [motion_sim.JUMP_READY_TAG, 0, 7, 8])
+        physics.data.qvel[:] = 0.
         for _ in range(steps):
             gate.observe(physics, motion_sim.JUMP_HOLD)
         self.assertTrue(gate.ready)
@@ -95,7 +112,23 @@ class StartupTests(unittest.TestCase):
         self.assertEqual(physics.loaded_state_reserve(), [motion_sim.JUMP_READY_TAG, 0, 9, 0])
         self.assertEqual(gate.quiet, 0.)
 
-    def test_jump_posture_and_velocity_gates(self):
+    def test_jump_numeric_load_threshold_preserves_both_legacy_checks(self):
+        physics = self.physics(legacy=False)
+        physics.cfg["jump_policy_hold"]["min_foot_load_n"] = 60.
+        gate = motion_sim.JumpHoldMonitor(physics.cfg, physics.model)
+        self.assertTrue(gate.report()["foot_load_required"])
+        for forces, valid in (([gate.weight/2]*2, True), ([gate.weight, 0.], False),
+                              ([gate.weight/3]*2, False)):
+            physics.foot_loads = lambda: np.array(forces)
+            gate.quiet = gate.params["stable_seconds"]
+            gate.observe(physics, motion_sim.JUMP_HOLD)
+            self.assertEqual(gate.ready, valid)
+        for invalid in (0., -1., False, float("nan")):
+            physics.cfg["jump_policy_hold"]["min_foot_load_n"] = invalid
+            with self.assertRaisesRegex(ValueError, "min_foot_load_n"):
+                motion_sim.JumpHoldMonitor(physics.cfg, physics.model)
+
+    def test_jump_posture_and_velocity_diagnostics(self):
         physics = self.physics(legacy=False)
         gate = physics.jump_hold
         physics.foot_loads = lambda: np.full(2, gate.weight/2)

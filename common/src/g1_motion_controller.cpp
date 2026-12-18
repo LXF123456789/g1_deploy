@@ -6,6 +6,7 @@
 #include "g1_dds_state_cache.h"
 #include "g1_monitor_publisher.h"
 #include "g1_joint_mapping.h"
+#include "g1_jump_readiness.h"
 #include "g1_config_utils.h"
 #include "g1_keyboard.h"
 #include "g1_control_signals.h"
@@ -62,8 +63,7 @@ struct ResetConfig {
     StartupConfig startup;
 };
 
-ResetConfig LoadConfig(const std::string& path) {
-    const auto root = YAML::LoadFile(path);
+ResetConfig LoadConfig(const YAML::Node& root) {
     ResetConfig config;
     config.reset_seconds = g1_config::ReadResetSeconds(root);
     config.simulation_tag = root["policy_type"].as<std::string>() == "claw"
@@ -79,6 +79,8 @@ ResetConfig LoadConfig(const std::string& path) {
     if (const auto hold=root["jump_policy_hold"]) {
         if (config.simulation_tag != g1_motion_session::kJump || !root["execution_contract"])
             throw std::runtime_error("Jump policy hold requires a contracted jump configuration");
+        if (g1_joints::FromNames(root["joint_names"].as<std::vector<std::string>>()) != ids)
+            throw std::runtime_error("Jump joint names and DDS indices disagree");
         config.jump_hold_frame=hold["frame"].as<std::size_t>();
         const auto contract=YAML::Load(root["execution_contract_canonical_json"].as<std::string>());
         auto motor=[&](const char* key) {
@@ -137,11 +139,24 @@ ResetConfig LoadConfig(const std::string& path) {
     return config;
 }
 
+g1_motion::State PolicyState(const LowState_& state) {
+    g1_motion::State out;
+    for (std::size_t i=0; i<kJointCount; ++i) {
+        out.q[i] = state.motor_state()[i].q();
+        out.dq[i] = state.motor_state()[i].dq();
+    }
+    out.quaternion = state.imu_state().quaternion();
+    out.omega = state.imu_state().gyroscope();
+    return out;
+}
+
 class MotionController {
 public:
-    explicit MotionController(const ResetConfig& config, const g1_hardware::Limits* hardware, bool read_only, bool unitree_remote
-        , g1_motion::Policy* policy, g1_gamepad::Device* gamepad
-    ) : config_(config), hardware_(hardware), read_only_(read_only), unitree_remote_(unitree_remote), state_receiver_("rt/lowstate") {
+    explicit MotionController(const ResetConfig& config, const g1_hardware::Limits* hardware,
+                              bool read_only, bool unitree_remote, g1_motion::Policy* policy,
+                              g1_gamepad::Device* gamepad)
+      : config_(config), hardware_(hardware), read_only_(read_only), unitree_remote_(unitree_remote),
+        state_receiver_("rt/lowstate") {
         policy_ = policy;
         gamepad_ = gamepad;
         if (!read_only_) {
@@ -229,7 +244,7 @@ private:
             std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(policy_->dt)));
         if (config_.jump_hold_frame)
             log.Line() << "Jump: 9 -> P -> wait for reset -> R (policy hold at frame "
-                       << config_.jump_hold_frame << ") -> wait for Jump hold ready -> J (jump once). "
+                       << config_.jump_hold_frame << ") -> keyboard J (jump once). "
                        << "Keyboard J only. Dry preview omits 9.\n";
         else
             log.Line() << "Dry sequence: P -> wait -> R, no 9. Output sequence: 9 -> P -> wait -> R.\n";
@@ -240,7 +255,7 @@ private:
         else if (config_.startup.enabled)
             log.Line() << "Claw startup mode=compatible: wait for Startup stability ready., then R; trained reference clock and action feedback are preserved.\n";
         if (!hardware_ && config_.jump_hold_frame)
-            log.Line() << "Jump simulation: reset fixture only before R. Free double support required before J.\n";
+            log.Line() << "Jump simulation: reset fixture only before R. J advances the held policy on operator request.\n";
         else if (!hardware_ && !config_.loaded_entry) log.Line() << (config_.startup.frozen_reference ?
             "Simulation supports the base through reset/hold/takeover; Running acknowledgement releases it.\n" :
             "Simulation supports the base during reset/hold; first policy result releases it.\n");
@@ -296,12 +311,12 @@ private:
                                                : "R ignored. Already tracking the jump prefix.\n");
         }
         if (config_.jump_hold_frame && (key == 'j' || key == 'J')) {
-            if (allow_reference_ || !policy_active || !startup_ready_ || !g1_control::InputReady(control_input)) {
-                log.Line() << "J ignored. Requires a ready policy hold and centered controls. No queued jump.\n";
+            if (allow_reference_ || !policy_active || !have_policy_target ||
+                policy_target.reference_frame != config_.jump_hold_frame) {
+                log.Line() << "J ignored. Enter the policy hold with R first; only one jump per reset. No queued jump.\n";
                 return;
             }
             allow_reference_=true;
-            startup_ready_=false;
             log.Line() << "J accepted. Waiting for the next policy result.\n";
         }
     }
@@ -400,26 +415,13 @@ private:
             policy_active = true;
             if(control_input) control_input->BeginPolicy();
             log.Line() << (output_enabled ? "OUTPUT" : "DRY RUN") << " motion policy ON; "
-                       << (config_.jump_hold_frame ? "tracking quiet prefix. Wait for Jump hold ready before J. " :
+                       << (config_.jump_hold_frame ? "tracking quiet prefix, then holding for keyboard J. " :
                            taking_over_ ? "TakingOver: closed-loop inference with reference frame 0 frozen. " : "reference starts from the beginning. ")
                        << "P: reset, Space / Ctrl+C: exit.\n";
         }
     }
 
     void UpdateStartupStability() {
-        if (config_.jump_hold_frame) {
-            if (!policy_active || allow_reference_) return;
-            const auto& r = state.reserve();
-            const bool verified = !hardware_ && r[0] == g1_motion_session::kJumpHoldReady && r[1] == 1 &&
-                r[2] == static_cast<uint32_t>(simulation_session) && r[3] == static_cast<uint32_t>(simulation_session >> 32);
-            const bool ready = have_policy_target && policy_target.reference_frame == config_.jump_hold_frame &&
-                (!output_enabled || verified);
-            if (ready && !startup_ready_) log.Line() << (output_enabled ?
-                "Jump hold ready. Press J to jump once.\n" : "Dry hold reached. J previews the jump with output OFF.\n");
-            if (!ready && startup_ready_) log.Line() << "Jump stability lost. J inhibited.\n";
-            startup_ready_ = ready;
-            return;
-        }
         if (!config_.startup.enabled || policy_active || loaded_start_requested_) return;
         const auto& s=config_.startup;
         const bool quiet=active && holding && (config_.loaded_entry ?
@@ -452,12 +454,7 @@ private:
             TryStartPolicy();
         if (policy_active) {
             PolicyObservation input;
-            for (std::size_t i = 0; i < kJointCount; ++i) {
-                input.state.q[i] = state.motor_state()[i].q();
-                input.state.dq[i] = state.motor_state()[i].dq();
-            }
-            std::copy_n(state.imu_state().quaternion().begin(), 4, input.state.quaternion.begin());
-            std::copy_n(state.imu_state().gyroscope().begin(), 3, input.state.omega.begin());
+            input.state = PolicyState(state);
             input.entry.advance_reference=allow_reference_;
             if (config_.startup.frozen_reference) {
                 input.entry.applied=applied_target_;
@@ -470,6 +467,11 @@ private:
             }
             policy_worker->Submit(input,{});
             if(auto latest=policy_worker->Latest()) {
+                if (config_.jump_hold_frame && !latest->target.reference_advancing &&
+                    latest->target.reference_frame == config_.jump_hold_frame &&
+                    (!have_policy_target || policy_target.reference_frame != config_.jump_hold_frame))
+                    log.Line() << (output_enabled ? "Jump hold active. Press J to jump once.\n" :
+                                                   "Dry hold reached. J previews the jump with output OFF.\n");
                 if (config_.jump_hold_frame && latest->target.reference_advancing && !policy_target.reference_advancing)
                     log.Line() << "Jump running from frame " << latest->target.reference_frame << ". Final frame will be held.\n";
                 policy_target=latest->target;
@@ -646,8 +648,8 @@ private:
                 throw std::runtime_error("Non-finite joint state");
     }
     bool Snapshot(LowState_& state) {
-        return state_receiver_.ReadFresh(state,
-            std::chrono::duration<double, std::milli>(hardware_ ? hardware_->timeout_ms : 500));
+        const auto max_age = std::chrono::duration<double, std::milli>(hardware_ ? hardware_->timeout_ms : 500);
+        return state_receiver_.ReadFresh(state, max_age);
     }
     const ResetConfig config_;
     const g1_hardware::Limits* hardware_ = nullptr;
@@ -753,6 +755,72 @@ int CheckJoystick(const Options& options) {
     return 0;
 }
 
+int ObserveJump(g1_control::DdsStateCache<LowState_>& receiver, g1_control::JumpReadiness& monitor) {
+    std::cout << "READ ONLY: joint and IMU comparison only. No policy, handover or motor output. "
+                 "Does not verify foot support or base velocity. Ctrl+C exits.\n" << std::flush;
+    const auto deadline = Clock::now()+g1_control::kStartupTimeout;
+    auto next_report = Clock::now();
+    bool seen = false, stable = false;
+    while (!g1_control::StopRequested()) {
+        const auto sample = receiver.Read();
+        const auto now = Clock::now();
+        if (!sample.valid || sample.AgeMs(now) > 100) {
+            if (seen || now >= deadline)
+                throw std::runtime_error("No fresh valid LowState for --observe-j. " + sample.error);
+        } else {
+            seen = true;
+            const bool ok = monitor.Update(PolicyState(sample.value), sample.value.tick(), sample.received_at, now);
+            if (ok != stable || now >= next_report) {
+                std::cout << "Read-only J observation: " << monitor.Reason();
+                if (monitor.Joint() >= 0)
+                    std::cout << " (DDS " << monitor.Joint() << ", " << g1_joints::kDdsNames[monitor.Joint()] << ')';
+                std::cout << ". Output OFF.\n" << std::flush;
+                next_report = now+std::chrono::seconds(1);
+            }
+            stable = ok;
+        }
+        std::this_thread::sleep_for(g1_control::kControlPeriod);
+    }
+    return 0;
+}
+
+std::unique_ptr<g1_hardware::Limits> LoadHardwareLimits(
+    const YAML::Node& settings, const ResetConfig& config, const g1_motion::Policy* policy) {
+    std::unique_ptr<g1_hardware::Limits> hardware_limits;
+    if (config.loaded_entry)
+        throw std::runtime_error("V11 loaded entry is commissioned for sim/check only; hardware load sensing and reset require separate commissioning");
+    const bool contracted_jump=settings["policy_type"].as<std::string>()=="jump";
+    // Jump provenance flags remain descriptive. Runtime command and state
+    // limits below still apply to operator-controlled hardware sessions.
+    if (!contracted_jump && ((settings["hardware_ready"] && !settings["hardware_ready"].as<bool>()) ||
+        (settings["diagnostic_training"] && settings["diagnostic_training"].as<bool>())))
+        throw std::runtime_error("This policy is a simulation candidate; source metadata does not allow hardware control");
+    if(contracted_jump && (!policy || !policy->HasPositionExecutionContract()))
+        throw std::runtime_error("Legacy jump is diagnostic only: real control requires a verified position execution contract");
+    if (!settings["hardware"])
+        throw std::runtime_error("This motion configuration has no commissioned hardware limits; use sim/check or hardware-read-only. See docs/MOTION.md.");
+    hardware_limits = std::make_unique<g1_hardware::Limits>(settings);
+    if(contracted_jump){
+        const auto c=YAML::Load(settings["execution_contract_canonical_json"].as<std::string>());
+        const auto ids=g1_config::ReadArray<int,29>(settings["joint_ids_map"]);
+        const auto sl=g1_config::ReadArray<double,29>(c["q_state_lower"]);
+        const auto sh=g1_config::ReadArray<double,29>(c["q_state_upper"]);
+        const auto tl=g1_config::ReadArray<double,29>(c["q_target_lower"]);
+        const auto th=g1_config::ReadArray<double,29>(c["q_target_upper"]);
+        for(int i=0;i<29;++i)
+            if(std::abs(sl[i]-hardware_limits->lower[ids[i]])>1e-6 ||
+               std::abs(sh[i]-hardware_limits->upper[ids[i]])>1e-6 ||
+               tl[i]<hardware_limits->lower[ids[i]]-1e-6 ||
+               th[i]>hardware_limits->upper[ids[i]]+1e-6)
+                throw std::runtime_error("Commissioned hardware limits differ from the jump execution contract");
+    }
+    for (int i = 0; i < 29; ++i)
+        if (config.default_pos[i] < hardware_limits->lower[i] + 0.01f ||
+            config.default_pos[i] > hardware_limits->upper[i] - 0.01f)
+            throw std::runtime_error("Reset pose outside hardware joint limits");
+    return hardware_limits;
+}
+
 int RunControlSession(const Options& options, const PolicyFactory& factory) {
     const bool read_only = options.mode == Mode::ReadOnly;
     std::unique_ptr<g1_gamepad::Device> gamepad;
@@ -760,7 +828,13 @@ int RunControlSession(const Options& options, const PolicyFactory& factory) {
         gamepad = std::make_unique<g1_gamepad::Device>(options.joystick, true, false);
         std::cout << "Gamepad: " << gamepad->Description() << '\n';
     }
-    const auto config = LoadConfig(options.config);
+    const auto settings = YAML::LoadFile(options.config);
+    const auto config = LoadConfig(settings);
+    std::optional<g1_control::JumpReadiness> jump_readiness;
+    if (config.jump_hold_frame && options.observe_jump)
+        jump_readiness.emplace(settings, config.default_pos);
+    if (options.observe_jump && (!read_only || !jump_readiness))
+        throw std::invalid_argument("--observe-j requires a jump hold configuration in read-only mode");
     std::cout << "Loaded reference-motion configuration: " << options.config << '\n';
     std::unique_ptr<g1_motion::Policy> policy;
     if (!read_only) {
@@ -768,44 +842,14 @@ int RunControlSession(const Options& options, const PolicyFactory& factory) {
         std::cout << "Loaded reference-motion policy, period " << policy->dt << " s\n";
     }
     std::unique_ptr<g1_hardware::Limits> hardware_limits;
-    if (options.hardware && !read_only) {
-        if (config.loaded_entry)
-            throw std::runtime_error("V11 loaded entry is commissioned for sim/check only; hardware load sensing and reset require separate commissioning");
-        const auto settings=YAML::LoadFile(options.config);
-        if ((settings["hardware_ready"] && !settings["hardware_ready"].as<bool>()) ||
-            (settings["diagnostic_training"] && settings["diagnostic_training"].as<bool>()))
-            throw std::runtime_error("This policy is a simulation candidate; source metadata does not allow hardware control");
-        if (config.jump_hold_frame)
-            throw std::runtime_error("Jump P/R/J uses a simulation reset fixture and simulated load sensing. Hardware control is disabled.");
-        const bool contracted_jump=settings["policy_type"].as<std::string>()=="jump";
-        if(contracted_jump && (!policy || !policy->HasPositionExecutionContract()))
-            throw std::runtime_error("Legacy jump is diagnostic only: real control requires a verified position execution contract");
-        if (!settings["hardware"])
-            throw std::runtime_error("This motion configuration has no commissioned hardware limits; use sim/check or hardware-read-only. See docs/MOTION.md.");
-        hardware_limits = std::make_unique<g1_hardware::Limits>(settings);
-        if(contracted_jump){
-            const auto c=YAML::Load(settings["execution_contract_canonical_json"].as<std::string>());
-            const auto ids=g1_config::ReadArray<int,29>(settings["joint_ids_map"]);
-            const auto sl=g1_config::ReadArray<double,29>(c["q_state_lower"]);
-            const auto sh=g1_config::ReadArray<double,29>(c["q_state_upper"]);
-            const auto tl=g1_config::ReadArray<double,29>(c["q_target_lower"]);
-            const auto th=g1_config::ReadArray<double,29>(c["q_target_upper"]);
-            for(int i=0;i<29;++i)
-                if(std::abs(sl[i]-hardware_limits->lower[ids[i]])>1e-6 ||
-                   std::abs(sh[i]-hardware_limits->upper[ids[i]])>1e-6 ||
-                   tl[i]<hardware_limits->lower[ids[i]]-1e-6 ||
-                   th[i]>hardware_limits->upper[ids[i]]+1e-6)
-                    throw std::runtime_error("Commissioned hardware limits differ from the jump execution contract");
-        }
-        for (int i = 0; i < 29; ++i)
-            if (config.default_pos[i] < hardware_limits->lower[i] + 0.01f ||
-                config.default_pos[i] > hardware_limits->upper[i] - 0.01f)
-                throw std::runtime_error("Reset pose outside hardware joint limits");
-    }
+    if (options.hardware && !read_only)
+        hardware_limits = LoadHardwareLimits(settings, config, policy.get());
     if (read_only && options.hardware) {
         unitree::robot::ChannelFactory::Instance()->Init(options.domain, options.interface);
         g1_control::DdsStateCache<LowState_> receiver("rt/lowstate");
         receiver.Start([](const LowState_& state) {g1_hardware::CheckTelemetryState(state);}, [] {return false;});
+        if (options.observe_jump)
+            return ObserveJump(receiver, *jump_readiness);
         LowState_ state;
         const auto deadline=Clock::now()+g1_control::kStartupTimeout;
         while (!g1_control::StopRequested() && Clock::now()<deadline) {

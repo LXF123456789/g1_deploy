@@ -19,7 +19,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--domain", type=int, default=1)
     parser.add_argument("--viewer", action="store_true")
-    parser.add_argument("--jump-wait", type=float, default=0., help="Extra stable seconds before J")
+    parser.add_argument("--jump-wait", type=float, default=1.5, help="Seconds in policy hold before automated J")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--supermimic", type=Path, default=ROOT.parent / "supermimic")
     args = parser.parse_args()
@@ -46,12 +46,12 @@ def main():
 
     def sample(p):
         nonlocal sites
-        if not p.jump_hold.ready and not p.jump_hold.started:
+        if p.status != "jump_hold" and not p.jump_hold.started:
             return
         m, d = p.model, p.data
         if sites is None:
             sites = [m.site(name).id for name in ("foot_sole_l", "foot_sole_r")]
-        # The last verified pre-J hold sample is row zero. Each later row closes
+        # The last pre-J hold sample is row zero. Each later row closes
         # one control interval, with all physics substeps preserved for flight.
         initial = not p.jump_hold.started
         i = 0 if initial else (p.running_steps - 1) % dec

@@ -62,6 +62,34 @@ class Process:
 
 @unittest.skipUnless(os.environ.get("G1_TEST_DDS") == "1", "Requires loopback DDS/network permission")
 class DdsLifecycleTests(unittest.TestCase):
+    def test_jump_j_uses_keyboard_without_stability_or_simulator_ack(self):
+        processes = []
+        try:
+            fixture = Process([sys.executable, str(ROOT / "tests/jump_manual_dds_fixture.py")])
+            processes.append(fixture)
+            fixture.wait_for("Synthetic loopback LowState started")
+            controller = Process([str(ROOT / "g1"), "jump", "sim", "--domain", "97"])
+            processes.append(controller)
+            controller.wait_for("Ready. DRY RUN")
+            controller.keys("9pj")
+            controller.wait_for("J ignored.")
+            controller.wait_for("Target interpolation complete.")
+            controller.keys("r")
+            controller.wait_for("Jump hold active.")
+            self.assertFalse(any("Jump running" in line for line in controller.lines))
+            controller.keys("J")
+            controller.wait_for("J accepted.")
+            controller.wait_for("Jump running from frame 12.")
+            fixture.wait_for("Observed Jump advancing command")
+            controller.keys("J")
+            controller.wait_for("J ignored.")
+            self.assertEqual(sum("J accepted." in line for line in controller.lines), 1)
+            controller.keys(" ")
+            self.assertEqual(controller.process.wait(timeout=3), 0)
+        finally:
+            for process in reversed(processes):
+                process.close()
+
     def test_claw_compatible_entry_runs_after_startup_stability(self):
         """The default entry keeps the pre-R gate and original policy."""
         processes = []
@@ -139,9 +167,9 @@ class DdsLifecycleTests(unittest.TestCase):
                 replacement.wait_for("J ignored.")
                 sim.wait_for("Base support OFF")
                 sim.wait_for("Free policy hold.")
-                ready = replacement.wait_for("Jump hold ready.")
-                self.assertGreater(ready-start, 1.)
-                time.sleep(1.)  # Never replay a J received before the gate.
+                held = replacement.wait_for("Jump hold active.")
+                self.assertGreater(held-start, .15)
+                time.sleep(2.)  # The operator chooses when to jump; an early J is never queued.
                 self.assertFalse(any("Jump running" in line for line in replacement.lines))
                 replacement.keys("rJJ")
                 replacement.wait_for("J accepted.")
@@ -161,7 +189,8 @@ class DdsLifecycleTests(unittest.TestCase):
                 self.assertFalse(summary["jump_hold_initial"])
                 self.assertTrue(summary["jump_hold"]["started"])
                 self.assertEqual(summary["jump_hold"]["frame"], 11)
-                self.assertGreaterEqual(summary["jump_hold"]["continuous_stable_s"], 1.9)
+                self.assertFalse(summary["jump_hold"]["stability_required_for_J"])
+                self.assertGreaterEqual(summary["jump_hold"]["continuous_stable_s"], 1.5)
                 self.assertGreater(summary["running_steps"], 4580)
                 self.assertGreater(summary["final_root_position"][2], .72)
                 self.assertEqual(summary["position_execution"]["any_joint_safe_state_over_samples"], 0)

@@ -2,7 +2,7 @@
 
 Start this simulator, then ./g1 claw|jump sim in another terminal. --auto starts
 the same C++ controller and sends 9 -> p -> wait -> r through its keyboard pipe.
-For C2 jump it waits for the free policy hold, then sends j once.
+For C2 jump it waits for the policy hold and --jump-wait, then sends j once.
 The scene uses the imported training robot; this is a deployment integration
 check, not a replacement for the training repository's acceptance evaluator.
 """
@@ -161,10 +161,16 @@ def load_model(cfg, model_path=None):
 
 
 class JumpHoldMonitor:
-    """Measure free double support on the physics clock. Never apply a force."""
+    """Record hold stability on the physics clock without gating operator J."""
     def __init__(self, cfg, model):
         self.params = cfg["jump_policy_hold"]
-        for key in ("stable_seconds", "min_foot_load_n", "max_joint_error_rad", "max_shoulder_roll_error_rad",
+        # Explicit null makes both foot loads diagnostic only. Older configurations
+        # with a numeric threshold retain their per-foot and total load checks.
+        self.min_load = self.params["min_foot_load_n"]
+        if self.min_load is not None and (type(self.min_load) not in (int, float)
+                                          or not np.isfinite(self.min_load) or self.min_load <= 0):
+            raise ValueError("Invalid jump hold threshold: min_foot_load_n")
+        for key in ("stable_seconds", "max_joint_error_rad", "max_shoulder_roll_error_rad",
                     "max_joint_speed_rad_s", "max_orientation_error_rad",
                     "max_angular_speed_rad_s", "max_base_speed_m_s"):
             if not np.isfinite(self.params[key]) or self.params[key] <= 0:
@@ -211,10 +217,10 @@ class JumpHoldMonitor:
                       max_orientation_error_rad=float(orientation_error),
                       max_angular_speed_rad_s=float(np.linalg.norm(data.qvel[3:6])),
                       max_base_speed_m_s=float(np.linalg.norm(data.qvel[:3])))
-        quiet = (min(load) >= self.params["min_foot_load_n"]
-                 and abs(load.sum()-self.weight) <= .1*self.weight
-                 and np.all(position_error <= self.position_tolerance)
+        quiet = (np.all(position_error <= self.position_tolerance)
                  and all(value <= self.params[key] for key, value in errors.items()))
+        if self.min_load is not None:
+            quiet = quiet and min(load) >= self.min_load and abs(load.sum()-self.weight) <= .1*self.weight
         self.quiet = self.quiet+dt if quiet else 0.
         self.ready = self.quiet >= self.params["stable_seconds"]-1e-9
         self.measurement = dict(foot_loads_n=load.tolist(), max_joint_error_rad=float(position_error.max()),
@@ -222,6 +228,8 @@ class JumpHoldMonitor:
 
     def report(self):
         return dict(started=self.started, frame=self.frame, reset_physics_s=self.elapsed,
+                    start_condition="keyboard_after_policy_hold", stability_required_for_J=False,
+                    foot_load_required=self.min_load is not None, thresholds=self.params,
                     hold_s=self.hold_seconds, continuous_stable_s=self.quiet, last_hold=self.measurement,
                     peak_reset_applied_effort_fraction=self.peak_reset_effort,
                     peak_hold_applied_effort_fraction=self.peak_hold_effort,
@@ -470,8 +478,8 @@ class MotionPhysics:
                     or np.any(self.data.qfrc_applied) or np.any(self.data.xfrc_applied)):
                 raise RuntimeError("External support or force during free jump simulation")
             if phase == RUNNING and not self.jump_hold.started:
-                if self.status != "jump_hold" or not self.jump_hold.ready:
-                    raise RuntimeError("Jump started before stable free policy hold")
+                if self.status != "jump_hold":
+                    raise RuntimeError("Jump started before policy hold")
                 self.jump_hold.started = True
                 self.jump_hold.ready = False
             if phase != RUNNING and self.jump_hold.started:
@@ -556,7 +564,9 @@ def run(args, *, observe_step=None):
     jump_hold_initial = getattr(args, "jump_hold_initial", False)
     physics = MotionPhysics(cfg, args.model, jump_hold_initial=jump_hold_initial)
     hold = physics.jump_hold
-    jump_wait = getattr(args, "jump_wait", 0.)
+    jump_wait = getattr(args, "jump_wait", None)
+    if jump_wait is None:
+        jump_wait = 1.5 if args.auto and hold else 0.
     if jump_wait and (not args.auto or not hold or not np.isfinite(jump_wait) or jump_wait < 0):
         raise ValueError("--jump-wait needs --auto, a jump policy hold and a finite nonnegative delay")
     model, data, qadr, dadr, root = physics.model, physics.data, physics.qadr, physics.dadr, physics.root
@@ -578,7 +588,7 @@ def run(args, *, observe_step=None):
     policy_started = jump_sent = False
     controller_log = []
     duration = args.duration
-    ready_announced = False
+    hold_announced = False
     # Start the remaining clip plus ten-second landing check at the J result.
     # Time spent on the fixed reference before J does not count.
     run_steps = 0
@@ -616,6 +626,10 @@ def run(args, *, observe_step=None):
     ignored_reported = False
     mode = "reset fixture until R, free policy hold until J" if hold else "base supported until controller Running phase"
     print(f"{args.app} MuJoCo DDS: domain={args.domain}, lo, dt={model.opt.timestep}; {mode}; timeout pauses physics", flush=True)
+    if hold:
+        load_mode = "recorded only" if hold.min_load is None else "required"
+        print(f"Jump hold diagnostics: foot loads {load_mode}, base speed threshold {hold.params['max_base_speed_m_s']} m/s. "
+              "J is an operator request; stability diagnostics do not block it.", flush=True)
     if jump_hold_initial:
         print("Jump simulation: holding the saved initial state until first policy command. "
               "Restart the simulator to repeat this start.", flush=True)
@@ -638,16 +652,14 @@ def run(args, *, observe_step=None):
                             not startup_enabled and "Target interpolation complete." in line):
                         controller.stdin.write("r")
                         controller.stdin.flush()
-                    if hold and line.startswith("Jump hold ready."):
-                        ready_announced = True
-                    if hold and line.startswith("Jump stability lost."):
-                        ready_announced = False
+                    if hold and line.startswith("Jump hold active."):
+                        hold_announced = True
                     if "motion policy ON" in line:
                         policy_started = True
                 if controller is not None and controller.poll() is not None:
                     raise RuntimeError(f"C++ controller exited early: {controller.returncode}")
-                if (args.auto and hold and ready_announced and not jump_sent and hold.ready
-                        and hold.quiet >= hold.params["stable_seconds"]+jump_wait-1e-9):
+                if (args.auto and hold and hold_announced and not jump_sent
+                        and hold.hold_seconds >= jump_wait-1e-9):
                     controller.stdin.write("j")
                     controller.stdin.flush()
                     jump_sent = True
@@ -658,7 +670,7 @@ def run(args, *, observe_step=None):
                     messages = {
                         "jump_reset": "Jump reset: base fixture ON. Wait for reset completion, then press R.",
                         "jump_entry": "Base support OFF: jump policy tracking its quiet prefix.",
-                        "jump_hold": "Free policy hold. Wait for Jump hold ready before pressing J.",
+                        "jump_hold": "Free policy hold. Keyboard J starts one jump on operator request.",
                         "initial_hold": "Physics paused at jump initial state. Wait for Target interpolation complete, then press r.",
                         "supported": "Base support ON: reset/hold. Wait for startup readiness before pressing r.",
                         "taking_over": "Base support ON: policy takeover; reference paused, closed-loop inference continues.",
@@ -752,8 +764,8 @@ def main():
     parser.add_argument("--domain", type=int, default=1)
     parser.add_argument("--headless", action="store_true")
     parser.add_argument("--auto", action="store_true")
-    parser.add_argument("--jump-wait", type=float, default=0.,
-                        help="C2 --auto only: additional stable seconds before sending J")
+    parser.add_argument("--jump-wait", type=float, default=None,
+                        help="C2 --auto only: seconds in policy hold before sending J (default 1.5; zero sends immediately)")
     parser.add_argument("--jump-hold-initial", action="store_true",
                         help="Jump simulation only: pause physics during the first reset and start from the saved pose")
     parser.add_argument("--duration", type=float, default=0., help="Physics seconds; zero runs continuously (auto: complete reference plus hold)")

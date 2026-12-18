@@ -12,7 +12,9 @@ usage() {
     echo "Usage: ./g1 $application check|sim|help [options]"
     echo "       ./g1 $application read-only ROBOT_INTERFACE"
     if [[ "$application" == jump ]]; then
-        echo 'C2 simulation: Start/9 -> X/P reset -> wait -> A/R policy hold -> wait for Jump hold ready -> keyboard J to jump once. B/Space exits.'
+        echo '       ./g1 jump real ROBOT_INTERFACE'
+        echo '       ./g1 jump read-only ROBOT_INTERFACE --observe-j   Joint and IMU diagnostics only'
+        echo 'C2 jump: Start/9 -> X/P reset -> wait -> A/R policy hold -> keyboard J to jump once. Space/Select exits.'
     else
         echo 'Start/9: enable simulation output; X/P: reset; A/R: run reference from beginning; B/Space: exit.'
     fi

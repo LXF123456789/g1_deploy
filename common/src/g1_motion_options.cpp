@@ -16,7 +16,8 @@ Options ParseOptions(int argc, char** argv, const std::string& default_config) {
         if (argument == "--hardware-read-only") {
             g1_control::SelectMode(true, options, state);
             options.mode = Mode::ReadOnly;
-        } else if (argument == "--joystick") options.joystick = value();
+        } else if (argument == "--observe-j") options.observe_jump=true;
+        else if (argument == "--joystick") options.joystick = value();
         else if (argument == "--check-joystick") check_joystick = true;
         else if (argument == "--check-policy") check_policy = true;
         else if (argument == "--check-steps") options.check_steps=g1_control::ParseInteger(value());
@@ -27,6 +28,8 @@ Options ParseOptions(int argc, char** argv, const std::string& default_config) {
             return options;
         } else throw std::invalid_argument("Unknown argument: " + argument);
     }
+    if (options.observe_jump && options.mode != Mode::ReadOnly)
+        throw std::invalid_argument("--observe-j requires hardware read-only mode");
     if (options.hardware && check_joystick)
         throw std::invalid_argument("Use --check-joystick without --hardware; input diagnostics never connect to DDS.");
     if (options.hardware && !options.joystick.empty())

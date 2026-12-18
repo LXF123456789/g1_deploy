@@ -1,9 +1,74 @@
 #include "g1_jump_policy.h"
+#include "g1_jump_readiness.h"
+#include <chrono>
+#include <cstdint>
 #include <iostream>
+#include <limits>
 
 namespace {
 void require(bool ok, const char* message) {
     if (!ok) throw std::runtime_error(message);
+}
+
+void check_readiness(const YAML::Node& cfg, const g1_motion::State& initial) {
+    using namespace std::chrono_literals;
+    using Clock = std::chrono::steady_clock;
+    g1_control::JumpReadiness gate(cfg, initial.q);
+    auto quiet = initial;
+    // The shoulder tracking offsets are expected in a stationary C2 hold.
+    quiet.q[16] += .033f;
+    quiet.q[23] -= .033f;
+    quiet.dq[4] = .23f;
+    quiet.omega[0] = -.23f;
+    for (float& x : quiet.quaternion) x = -x;  // Same orientation.
+    auto time = Clock::time_point{} + 10s;
+    std::uint32_t tick = 10;
+    auto sample = [&](const g1_motion::State& state) {
+        time += 10ms;
+        return gate.Update(state, ++tick, time, time);
+    };
+    auto settle = [&] {
+        gate.Reset();
+        for (int i=0; i<100; ++i)
+            require(!sample(quiet), "J ready before one continuous second");
+        require(!gate.Update(quiet, tick, time, time+10ms), "Rereading cached state advanced J readiness");
+        require(sample(quiet), "One second of stable LowState did not arm J");
+    };
+    auto reject = [&](auto disturb, const char* reason) {
+        settle();
+        auto bad = initial;
+        disturb(bad);
+        require(!sample(bad), reason);
+        require(!sample(initial), "J rearmed without a new stability window");
+    };
+    reject([](auto& s) { s.q[4] += .033f; }, "Ankle used the shoulder tolerance");
+    reject([](auto& s) { s.q[23] += .05f; }, "Shoulder error left J armed");
+    reject([](auto& s) { s.dq[28] = -.3f; }, "Excess joint speed left J armed");
+    reject([](auto& s) { s.omega = {.2f, .2f, 0.f}; }, "Excess gyro norm left J armed");
+    reject([](auto& s) { s.quaternion = {1.f, 0.f, 0.f, 0.f}; }, "Ignored C2 initial pitch");
+    reject([](auto& s) { s.quaternion.fill(0); }, "Zero quaternion left J armed");
+    const auto nan = std::numeric_limits<float>::quiet_NaN();
+    reject([nan](auto& s) { s.quaternion[1] = nan; }, "Invalid quaternion left J armed");
+    reject([nan](auto& s) { s.omega[2] = nan; }, "Invalid gyro left J armed");
+    reject([nan](auto& s) { s.dq[5] = nan; }, "Invalid joint speed left J armed");
+    reject([](auto& s) { s.q[0] = std::numeric_limits<float>::infinity(); }, "Invalid angle left J armed");
+
+    settle();
+    require(!gate.Update(quiet, tick, time, time+21ms), "Cached LowState did not expire");
+    settle();
+    require(!gate.Update(quiet, ++tick, time+1ms, time+22ms), "Delayed LowState left J armed");
+    settle();
+    for (int i=1; i<=4; ++i)
+        require(!gate.Update(quiet, tick, time+i*10ms, time+i*10ms), "Duplicate tick renewed stale LowState");
+    settle();
+    require(!gate.Update(quiet, ++tick, time+21ms, time+21ms), "Sample gap did not reset J");
+    settle();
+    require(!gate.Update(quiet, tick-1, time+2ms, time+2ms), "Reordered tick left J armed");
+    settle();
+    require(!gate.Update(quiet, ++tick, time-1ms, time+2ms), "Reordered timestamp left J armed");
+    settle();
+    gate.Reset();
+    require(!sample(initial), "Reset retained J readiness");
 }
 
 void check(const std::string& path) {
@@ -25,6 +90,7 @@ void check(const std::string& path) {
     state.q = pose;
     state.quaternion = g1_config::ReadArray<float,4>(cfg["initial_root_quat"]);
     const auto initial = state;
+    check_readiness(cfg, initial);
     g1_motion::EntryControl entry;
     auto previous = pose;
     std::vector<float> first_obs, previous_obs;

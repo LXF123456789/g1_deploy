@@ -7,6 +7,7 @@ namespace g1_motion_app {
 enum class Mode { Control, ReadOnly, CheckPolicy, CheckJoystick, Help };
 struct Options : g1_control::RuntimeOptions {
     Mode mode=Mode::Control;
+    bool observe_jump=false;
     std::string program, joystick, state_input, trace;
     int help_exit_code=0, check_steps=1;
 };

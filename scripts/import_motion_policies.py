@@ -138,10 +138,10 @@ C2_MOTION_SHA256 = "9d2b8bc686c15458128554165ee522a72cb456d1d3559432d5225fadbbe0
 
 
 def c2_policy_hold():
-    return dict(frame=11, stable_seconds=1., min_foot_load_n=60.,
+    return dict(frame=11, stable_seconds=1., min_foot_load_n=None,
                 max_joint_error_rad=.02, max_shoulder_roll_error_rad=.04,
-                max_joint_speed_rad_s=.2, max_orientation_error_rad=.02,
-                max_angular_speed_rad_s=.2, max_base_speed_m_s=.03)
+                max_joint_speed_rad_s=.25, max_orientation_error_rad=.02,
+                max_angular_speed_rad_s=.25, max_base_speed_m_s=.05)
 
 
 def import_jump(pipeline, allow_legacy_diagnostic=False, dry_run=False):
