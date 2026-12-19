@@ -12,6 +12,8 @@ G1 29DOF 的 C++ 策略控制、MuJoCo 仿真入口和网页监控。当前 `mai
 
 Claw/Jump 的构建、专用 MuJoCo 仿真、模型来源和当前验证边界见 [爬行与跳跃部署](docs/MOTION.md)。两个应用可用 `./g1 claw check`、`./g1 jump check` 离线验证。
 
+实机部署、三终端仿真、网页 CSV 记录和物理步审计的完整操作顺序见 [操作流程](docs/OPERATION_WORKFLOW.md)。
+
 以下命令默认在项目根目录执行。一次只运行一个控制器；仿真与控制器须同机、同用户，DDS 域号一致。
 
 ## 1. 安装依赖与编译
@@ -68,7 +70,7 @@ export G1_SIM_PYTHON=/path/to/env/bin/python3
 export PYTHON_BIN=/path/to/env/bin/python3
 ```
 
-当前这台开发机的 Python 路径为 `/home/wsy/miniconda3/envs/unitree/bin/python`，外部仿真仓库为 `/home/wsy/rl/unitree_mujoco`。机器人固定依赖目录已准备好时无需设置上述变量。
+当前 Claw/Jump 开发机的仿真 Python 为 `/home/lxf/miniconda3/envs/ddeploy/bin/python`。这两个应用使用项目自己的 `apps/simulation/motion_sim.py`；DWaQ/Parkour/Hybrid 的外部仿真仓库路径按实际位置填写。机器人固定依赖目录已准备好时无需设置上述变量。
 
 ### 离线检查、安装与打包
 
@@ -175,6 +177,7 @@ Parkour/Hybrid 自动在 C++ 控制器内采集 RealSense 深度，需相机及 
 
 ```bash
 # 仿真
+PYTHON_BIN=/home/lxf/miniconda3/envs/ddeploy/bin/python \
 python3 apps/monitor/joint_monitor.py \
   --domain 1 --interface lo --host 127.0.0.1 --port 8765
 
@@ -184,6 +187,8 @@ python3 apps/monitor/joint_monitor.py \
 
 打开 `http://127.0.0.1:8765/`，远程访问则将地址换成运行 monitor 的机器 IP。页面显示 29 个关节、双通道温度、实际/目标曲线和两路 IMU；勾选关节可绘图，支持暂停显示、搜索和角度单位切换。网页不发送运动命令。
 
+监控解释器使用 `PYTHON_BIN`，仿真解释器使用 `G1_SIM_PYTHON`。本机 `.python-deps/cyclonedds` 扩展为 Python 3.12 编译，base 的 Python 3.13 无法加载它；出现 `No module named 'cyclonedds._clayer'` 时使用上面的 `ddeploy` 环境，无需重新安装依赖。机器人已配置固定依赖环境时仍由启动器自动选择解释器。
+
 ### 复用 policy 相机画面
 
 保持 Parkour/Hybrid 控制器运行，monitor 中会出现深度画面，无需启动另一个相机进程，也无需先启动策略。默认裁剪后为 32×18，关闭裁剪为 64×36。
@@ -192,7 +197,8 @@ python3 apps/monitor/joint_monitor.py \
 
 ```bash
 G1_DEPTH_PREVIEW_PORT=9872 ./g1 parkour sim --joystick /dev/input/js0
-G1_DEPTH_PREVIEW_PORT=9872 python3 apps/monitor/joint_monitor.py --domain 1 --interface lo
+G1_DEPTH_PREVIEW_PORT=9872 PYTHON_BIN=/home/lxf/miniconda3/envs/ddeploy/bin/python \
+python3 apps/monitor/joint_monitor.py --domain 1 --interface lo
 ```
 
 ### CSV、深度数值与视频录制
@@ -209,6 +215,7 @@ G1_DEPTH_PREVIEW_PORT=9872 python3 apps/monitor/joint_monitor.py --domain 1 --in
 
 ```bash
 # 自定义记录目录
+PYTHON_BIN=/home/lxf/miniconda3/envs/ddeploy/bin/python \
 python3 apps/monitor/joint_monitor.py --domain 1 --interface lo --record-dir "$HOME/logs/test"
 # 查看深度文件信息 / 导出 NumPy 数组
 python3 apps/monitor/depth_recording.py /path/to/file.g1depth
@@ -268,7 +275,7 @@ G1_SIM_PYTHON=/home/lxf/miniconda3/envs/ddeploy/bin/python python3 apps/simulati
 
 ## 跳跃指令
 
-源码与安装包的 jump 均使用 C2 第 0 步校准版 `v2_c2_s42/trial/checkpoint/best_candidate/policy_motion.onnx`，配套 230 帧参考。来源见 [policy_source.json](apps/jump/models/policy_source.json)。该候选仅用于仿真。
+源码与安装包的 jump 均使用 C2 第 0 步校准版 `v2_c2_s42/trial/checkpoint/best_candidate/policy_motion.onnx`，配套 230 帧参考。来源见 [policy_source.json](apps/jump/models/policy_source.json)。来源元数据保留仿真候选标记，当前软件实机入口见下文「跳跃实机运行」，尚未完成真机动作验证。
 
 **终端一** 在源码目录启动 MuJoCo。P 阶段用 MuJoCo 基座约束辅助复位。收到 R 的首个策略目标即解除约束，等待 J 和跳跃期间均无基座支撑。正常运行请省略 `--jump-hold-initial`。
 

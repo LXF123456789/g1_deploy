@@ -412,12 +412,17 @@ def main():
         parser.error("domain must be nonnegative; rate must be positive; port must be 1..65535")
     if not 0 <= args.preview_port <= 65535:
         parser.error("preview-port must be 0..65535")
+    from unitree_sdk2py.core import channel as sdk_channel
     from unitree_sdk2py.core.channel import ChannelFactoryInitialize, ChannelSubscriber
     from unitree_sdk2py.idl.unitree_hg.msg.dds_ import LowState_, LowCmd_, IMUState_
 
     monitor = JointMonitor(args.host, args.port, args.rate, args.record_dir, args.preview_port)
     subscribers = []
     try:
+        # Match motion_sim.py. CycloneDDS 0.10.2 configuration tracing can abort
+        # under glibc FORTIFY=3; disable the SDK's verbose configuration dump.
+        sdk_channel.ChannelConfigHasInterface = sdk_channel.ChannelConfigHasInterface.replace(
+            "<Verbosity>config</Verbosity>", "<Verbosity>none</Verbosity>")
         ChannelFactoryInitialize(args.domain, args.interface)
         for topic, message_type, callback in (
                 ("rt/lowstate", LowState_, monitor.on_state),

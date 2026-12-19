@@ -129,7 +129,7 @@ foreach(motion IN ITEMS claw jump)
     install(PROGRAMS apps/${motion}/${motion}.sh DESTINATION . RENAME ${motion})
 endforeach()
 install(PROGRAMS apps/motion.sh DESTINATION apps)
-install(FILES docs/MOTION.md DESTINATION docs)
+install(FILES docs/MOTION.md docs/OPERATION_WORKFLOW.md DESTINATION docs)
 
 # Launcher passes package-local resources. Keep ORT local after installation.
 set_target_properties(g1_dwaq PROPERTIES INSTALL_RPATH "$ORIGIN/../lib;${SDK_RUNTIME_DIR}")
